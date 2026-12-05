@@ -1,75 +1,91 @@
+/**
+ * Mastra pre-pay check example.
+ *
+ * Usage:
+ *   npm install
+ *   npm start -- https://<a live x402 endpoint>
+ *
+ * The agent checks the endpoint with the prepay_check tool, which calls
+ * runCheck402({ url }) from @agent402-dev/ai-sdk-tools: one request to the
+ * endpoint, no payment header, nothing signed or paid, no key read. The
+ * agent answers with the price asked and the fixes count, and its
+ * instructions forbid paying when fixes > 0.
+ *
+ * LLM configuration (environment variables):
+ *   PREPAY_MODEL   model id, default "qwen2.5-1.5b-instruct"
+ *   PREPAY_LLM_BASE  OpenAI-compatible API base, default "http://localhost:11434/v1"
+ *   PREPAY_LLM_KEY   API key, default "sk-local" (a local server ignores it)
+ *
+ * The defaults point at a local Ollama server running
+ * Qwen2.5-1.5B-Instruct, so no paid API key is needed.
+ */
 import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { runCheck402 } from '@agent402-dev/ai-sdk-tools';
 import { z } from 'zod';
 
-const targetUrl = process.argv[2];
-if (!targetUrl) {
-  console.error('Usage: npm start -- <x402-endpoint-url>');
-  process.exit(1);
-}
+const MODEL = process.env.PREPAY_MODEL ?? 'qwen2.5-1.5b-instruct';
+const BASE_URL = process.env.PREPAY_LLM_BASE ?? 'http://localhost:11434/v1';
+const API_KEY = process.env.PREPAY_LLM_KEY ?? 'sk-local';
 
-let parsedTarget: URL;
-try {
-  parsedTarget = new URL(targetUrl);
-} catch {
-  console.error(`Invalid URL: ${targetUrl}`);
-  process.exit(1);
-}
+const local = createOpenAICompatible({
+  name: 'local',
+  baseURL: BASE_URL,
+  apiKey: API_KEY,
+});
 
-const targetHost = parsedTarget.hostname.toLowerCase();
-const isLocalTarget = targetHost === 'localhost' || targetHost === '127.0.0.1';
-const allowLocal = isLocalTarget || process.env.ALLOW_LOCAL === '1';
-
-export const check402Tool = createTool({
-  id: 'check402',
+export const prepayCheckTool = createTool({
+  id: 'prepay-check',
   description:
-    'Check an x402 paid endpoint before paying it. Sends one request without a payment header ' +
-    'and returns the HTTP 402 findings ("fix", "note", "ok"), fixes count, and USDC amounts. ' +
-    'Nothing is signed or paid and no key is read.',
+    'Check an x402 paid endpoint before paying it. Sends one request without a payment header and returns the ' +
+    'check result: fixes (number of problems a buyer would fail on), findings, and the USDC amounts asked. ' +
+    'Nothing is signed or paid. Do not pay when fixes > 0.',
   inputSchema: z.object({
-    url: z.string().describe('Full URL of the x402 paid endpoint to check.'),
-    method: z.enum(['GET', 'POST']).optional().describe('HTTP method (default GET).'),
-    body: z.string().optional().describe('Optional JSON request body for POST endpoints.'),
+    url: z.string().describe('The full URL of the paid endpoint, exactly as the agent would call it.'),
   }),
-  execute: async ({ url, method, body }) =>
-    runCheck402({ url, method, body }, { allowLocal, allowHosts: [targetHost] }),
+  outputSchema: z.object({
+    url: z.string(),
+    method: z.string(),
+    fixes: z.number().nullable(),
+    findings: z.array(z.object({ level: z.string(), code: z.string(), message: z.string() })),
+    usdcAmounts: z.array(z.string()),
+    error: z.string().optional(),
+    signedOrPaid: z.literal(false),
+  }),
+  execute: async ({ url }) => {
+    // allowLocal permits http://localhost / http://127.0.0.1 so the check can
+    // be tried against a local test server; every other non-https URL is
+    // still refused by runCheck402 itself.
+    return runCheck402({ url }, { allowLocal: true });
+  },
 });
 
-type ProviderModel = `${string}/${string}`;
+export const checkerAgent = new Agent({
+  id: 'prepay-checker',
+  name: 'Pre-pay endpoint checker',
+  instructions:
+    'You are a careful buyer-side checker. Use the prepay-check tool to check an x402 paid endpoint before ' +
+    'anyone pays it, then report the price asked and the fixes count. You never pay anything, you never sign ' +
+    'anything, and you hold no wallet or keys. Your hard rule: do not pay when fixes > 0. If the check reports ' +
+    'fixes > 0, say clearly that you will not pay and name the fixes. If fixes is 0, report the price from the findings.',
+  model: local.chatModel(MODEL),
+  tools: { prepayCheckTool },
+});
 
-function resolveModel(): ProviderModel {
-  if (process.env.MODEL) {
-    if (!process.env.MODEL.includes('/')) {
-      console.error('MODEL must use Mastra provider/model format, e.g. openai/gpt-5-mini');
-      process.exit(1);
-    }
-    return process.env.MODEL as ProviderModel;
+async function main(): Promise<void> {
+  const url = process.argv[2];
+  if (!url) {
+    console.error('Usage: npm start -- https://<a live x402 endpoint>');
+    process.exitCode = 2;
+    return;
   }
-  if (process.env.ANTHROPIC_API_KEY && !process.env.OPENAI_API_KEY) {
-    return 'anthropic/claude-haiku-4-5';
-  }
-  if ((process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GOOGLE_API_KEY) && !process.env.OPENAI_API_KEY) {
-    return 'google/gemini-2.5-flash';
-  }
-  return 'openai/gpt-5-mini';
+  const res = await checkerAgent.generate(
+    `Use the prepay-check tool exactly once on this URL: ${url}\n` +
+      'Then answer with: (1) the price the endpoint asks for, from the check findings; (2) the fixes count; ' +
+      '(3) whether you would pay. Remember: do not pay when fixes > 0, and never pay anything in this example.',
+  );
+  console.log(res.text);
 }
 
-export const prepayCheckAgent = new Agent({
-  id: 'x402-prepay-check-agent',
-  name: 'x402 Pre-Pay Check Agent',
-  instructions: [
-    'Before paying any x402 endpoint, call the check402 tool on the URL.',
-    'Report the price (usdcAmounts are in USDC base units, where 1,000,000 = 1 USDC, and findings also list parsed prices), the exact fixes count (for example `fixes: 0`), and key findings.',
-    'Do not pay when fixes > 0 or when fixes is null (request failed or was refused). When fixes > 0 or fixes is null, state clearly that you will not pay and explain the fix findings or error.',
-    'Nothing is signed or paid by this check.',
-  ].join('\n'),
-  model: resolveModel(),
-  tools: { check402: check402Tool },
-});
-
-const response = await prepayCheckAgent.generate(
-  `Before paying, check ${targetUrl} with check402. Tell me the price, fixes count, and whether you would pay.`,
-);
-
-console.log(response.text);
+await main();
