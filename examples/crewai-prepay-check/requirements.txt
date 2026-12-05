@@ -1,0 +1,4 @@
+crewai==0.130.0
+litellm==1.72.0
+pydantic==2.14.4
+trustme==1.2.1
