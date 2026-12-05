@@ -1,0 +1,23 @@
+{
+  "name": "mastra-prepay-check",
+  "private": true,
+  "type": "module",
+  "description": "Mastra agent that checks an x402 paid endpoint before paying it: one request without a payment header, nothing signed or paid.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@agent402-dev/ai-sdk-tools": "0.1.0",
+    "@ai-sdk/openai-compatible": "3.0.100",
+    "@mastra/core": "1.87.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
