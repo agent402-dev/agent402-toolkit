@@ -1,26 +1,75 @@
-"""Run one CrewAI agent that checks an x402 endpoint before paying it.
+"""CrewAI pre-pay check example.
 
 Usage:
     python main.py https://<a live x402 endpoint>
-    python main.py http://127.0.0.1:8402/paid   # with local_broken402.py
 
-The agent has only the pre-pay check tool. It has no wallet and no way
-to pay: it reports the price and the check findings, and it will not
-pay — and says so — whenever the check reports fixes > 0.
+The agent checks the endpoint with the prepay_check tool (one unpaid
+request, nothing signed or paid) and answers with the price asked and the
+number of fixes. Its instructions forbid paying anything, and forbid
+paying at all when the check reports fixes > 0.
 
-Needs an LLM key for CrewAI in the environment (for example
-OPENAI_API_KEY). The model defaults to gpt-4o-mini; set CREWAI_MODEL
-to use another one.
+LLM configuration (environment variables, LiteLLM model names):
+
+    PREPAY_LLM        model name, default "openai/qwen2.5-1.5b-instruct"
+    PREPAY_LLM_BASE   API base URL, default "http://localhost:11434/v1"
+    PREPAY_LLM_KEY    API key, default "sk-local" (a local server ignores it)
+
+The defaults point at a local Ollama server running
+Qwen2.5-1.5B-Instruct, so no paid API key is needed. Any other
+OpenAI-compatible endpoint or hosted model works too, e.g.
+PREPAY_LLM=openai/gpt-4o-mini with a real OPENAI_API_KEY.
 """
 
 import os
 import sys
 
-from crewai import Agent, Crew, Task
+from crewai import LLM, Agent, Crew, Task
 
-from tool import PrepayCheckTool
+from tool import PrePayCheckTool
 
-MODEL = os.environ.get("CREWAI_MODEL", "gpt-4o-mini")
+MODEL = os.environ.get("PREPAY_LLM", "openai/qwen2.5-1.5b-instruct")
+BASE_URL = os.environ.get("PREPAY_LLM_BASE", "http://localhost:11434/v1")
+API_KEY = os.environ.get("PREPAY_LLM_KEY", "sk-local")
+
+
+def build_crew(url: str) -> Crew:
+    llm = LLM(model=MODEL, base_url=BASE_URL, api_key=API_KEY, temperature=0)
+    checker = Agent(
+        role="Pre-pay endpoint checker",
+        goal=(
+            "Check an x402 paid endpoint with the prepay_check tool before "
+            "anyone pays it, and report the price asked and the fixes count."
+        ),
+        backstory=(
+            "You are a careful buyer-side checker. You never pay anything, "
+            "you never sign anything, and you hold no wallet or keys. "
+            "Your hard rule: do not pay when fixes > 0. If the check reports "
+            "fixes > 0, say clearly that you will not pay and name the fixes. "
+            "If fixes is 0, report the price from the findings."
+        ),
+        tools=[PrePayCheckTool()],
+        llm=llm,
+        max_iter=6,
+        verbose=False,
+    )
+    task = Task(
+        description=(
+            f"Use the prepay_check tool exactly once on this URL: {url}\n"
+            "The tool returns a JSON report. Read its \"amounts\" field for "
+            "the price the endpoint asks for, and its \"fixes\" field for the "
+            "number of fixes. Then answer with: (1) the price, copied exactly "
+            "from the amounts field; (2) the fixes count as a number; "
+            "(3) whether you would pay. Remember: do not pay when fixes > 0, "
+            "and never pay anything in this example. If fixes is 0, say the "
+            "check passes and name the price."
+        ),
+        expected_output=(
+            "A short answer naming the price asked, the fixes count, and "
+            "whether payment would proceed (it must not when fixes > 0)."
+        ),
+        agent=checker,
+    )
+    return Crew(agents=[checker], tasks=[task], verbose=False)
 
 
 def main() -> int:
@@ -28,48 +77,8 @@ def main() -> int:
         print(__doc__)
         return 2
     url = sys.argv[1]
-
-    checker = Agent(
-        role="x402 payment preflight checker",
-        goal=(
-            "Check a paid endpoint with the x402 pre-pay check tool before "
-            "any payment is considered, and report the price and the "
-            "verdict. Never pay, and never recommend paying, when the "
-            "check reports fixes > 0."
-        ),
-        backstory=(
-            "You are a buyer's agent with a strict rule: no endpoint gets "
-            "paid until the pre-pay check comes back clean. You have no "
-            "wallet and no payment tool — checking and reporting is all "
-            "you do. One request without a payment header is all the "
-            "check sends; nothing is signed or paid."
-        ),
-        tools=[PrepayCheckTool()],
-        llm=MODEL,
-        verbose=True,
-    )
-
-    task = Task(
-        description=(
-            f"Run the x402 pre-pay check on {url} and report the result.\n"
-            "Your report must state:\n"
-            "1. The price of each payment option the check found "
-            "(from the findings; say if none was found).\n"
-            "2. The value of `fixes`.\n"
-            "3. The verdict: if fixes is 0, the endpoint is payable as "
-            "listed. If fixes is greater than 0, or the tool refused or "
-            "errored, state clearly that you will not pay, and list the "
-            "reasons from the findings."
-        ),
-        expected_output=(
-            "A short report with the price(s), the fixes count, and a "
-            "clear payable / will-not-pay verdict with reasons."
-        ),
-        agent=checker,
-    )
-
-    result = Crew(agents=[checker], tasks=[task]).kickoff()
-    print(result)
+    result = build_crew(url).kickoff()
+    print(result.raw if hasattr(result, "raw") else result)
     return 0
 
 
