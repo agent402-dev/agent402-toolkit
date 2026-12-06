@@ -74,6 +74,23 @@ decoded) and the agent says it will not pay.
   the will-not-pay case.
 - `requirements.txt` — pinned versions.
 
+## Verify
+
+Reproduce the two documented behaviours with the real check (no LLM, no
+wallet, no key needed):
+
+```sh
+./verify.sh
+```
+
+It starts the local broken-402 server, runs the same
+`npx -y @agent402-dev/pay-server check <url> --json` the tool runs, and
+asserts: the broken endpoint reports `fixes: 1` (`header_undecodable`)
+with `signedOrPaid: false`, and the tool's URL gate accepts https and
+loopback http while refusing any other http URL before the check starts.
+Needs Python 3.10+ and Node 18+. Exit code 0 = matches the description
+above. (`PORT=8502 ./verify.sh` to use another port.)
+
 ## Versions used to run this example
 
 - Python 3.12.3, crewai 1.15.50 (see `requirements.txt`)
