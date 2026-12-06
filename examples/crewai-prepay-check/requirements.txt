@@ -1,2 +1,2 @@
-crewai==1.15.50
-pydantic==2.12.5
+crewai>=0.80,<1.0
+crewai-tools>=0.16,<1.0
