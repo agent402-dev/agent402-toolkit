@@ -1,71 +1,39 @@
-# Mastra pre-pay check for x402 endpoints
+# Mastra Pre-Pay Check Example
 
-Small runnable [Mastra](https://mastra.ai) example that checks an x402 paid endpoint before paying it, using `runCheck402` from [`@agent402-dev/ai-sdk-tools`](../../packages/ai-sdk-tools).
+Checks an x402 paid endpoint in a Mastra agent before anything pays for it.
 
-Nothing is signed or paid and no wallet, private key, or RPC is needed — only one HTTP request without a payment header is sent.
+**Nothing is paid:** `runCheck402` sends a single request with no payment header, nothing is signed or paid, and no wallet key or RPC is read.
 
 ## Install
 
-```sh
-cd examples/mastra-prepay-check
+```bash
 npm install
-```
-
-Set an LLM API key for your chosen provider (no wallet or RPC key is needed):
-
-```sh
-export OPENAI_API_KEY=sk-...
-# Optional: override the default model (provider/model format)
-# export MODEL=openai/gpt-5-mini
-# Or use Anthropic / Google:
-# export ANTHROPIC_API_KEY=...
-# export GOOGLE_GENERATIVE_AI_API_KEY=...
 ```
 
 ## Run
 
-Against a live x402 endpoint:
+Set an LLM API key for your chosen model (default is `openai/gpt-6.2-sol`, which uses `OPENAI_API_KEY`; you can override with `MASTRA_MODEL`, e.g. `google/gemini-3.8-flash` with `GOOGLE_API_KEY` or `anthropic/claude-haiku-5-5` with `ANTHROPIC_API_KEY`):
 
-```sh
-npm start -- "https://agent402-tx-receipts.agent402-ebc.workers.dev/x402/receipts?signatures=5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+```bash
+export OPENAI_API_KEY=your-api-key
+npm start -- https://<a-live-x402-endpoint>
 ```
-
-The agent calls `check402`, prints the price (`0.05 USDC`, base units `50000`) and `fixes: 0`, and notes whether it would proceed.
-
-### Test against a local broken 402
-
-Start a local server that returns HTTP `402` with a broken `PAYMENT-REQUIRED` header (for example, missing or malformed payment requirements):
-
-```sh
-node -e "require('http').createServer((req, res) => { res.writeHead(402, { 'content-type': 'application/json' }); res.end('{}'); }).listen(4021)"
-```
-
-Then run the agent against it:
-
-```sh
-npm start -- http://127.0.0.1:4021/paid
-```
-
-Because `fixes > 0`, the agent reports the `fix` findings and states that it will not pay.
 
 ## Result fields
 
-The `check402` tool calls `runCheck402({ url })` and returns:
+The `check-402` tool returns `Check402Result` from `@agent402-dev/ai-sdk-tools`:
+- `url`: Checked endpoint URL
+- `method`: HTTP method used (`GET` or `POST`)
+- `fixes`: Number of `"fix"` findings (`0` when valid; `null` if the request itself failed)
+- `findings`: List of findings (`fix` first, then `note`, then `ok`)
+- `usdcAmounts`: USDC amounts (in base units) requested by the 402 response
+- `error`: Optional error message if the request failed
+- `signedOrPaid`: Always `false`
 
-| Field | Description |
-|---|---|
-| `url` | The endpoint URL that was checked. |
-| `method` | HTTP method sent (`GET` or `POST`). |
-| `fixes` | Number of `fix` findings a buyer will fail on (`0` = no blocking issues; `null` if the request failed or was refused). |
-| `findings` | Array of `{ level, code, message }` sorted `fix` first, then `note`, then `ok`. |
-| `usdcAmounts` | Array of USDC amounts requested in base units (`1,000,000` = `1 USDC`), one per USDC payment option. |
-| `error` | Present when the request failed or was refused before sending. |
-| `signedOrPaid` | Always `false` — nothing is signed or paid. |
+The agent is instructed not to pay whenever `fixes > 0`.
 
 ## Versions
 
 - `@mastra/core`: `1.87.0`
-- `@agent402-dev/ai-sdk-tools`: `0.1.0`
-- `zod`: `4.3.6`
-- `tsx`: `4.23.15`
-- Model tested: `google/gemini-2.5-flash` (overridable via `MODEL`; defaults to `openai/gpt-5-mini`, or `anthropic/claude-haiku-4-5` / `google/gemini-2.5-flash` when only the matching provider key is set)
+- `@agent402-dev/ai-sdk-tools`: `0.1.2`
+- Default model: `openai/gpt-6.2-sol` (configurable via `MASTRA_MODEL`)
