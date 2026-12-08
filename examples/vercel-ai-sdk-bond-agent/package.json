@@ -1,0 +1,20 @@
+{
+  "name": "vercel-ai-sdk-bond-agent",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "A Vercel AI SDK agent that buys a job through the Agent402 Bond v2 MCP tools.",
+  "scripts": {
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.100",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ai": "7.1.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "tsx": "4.20.3",
+    "typescript": "5.9.3"
+  }
+}
