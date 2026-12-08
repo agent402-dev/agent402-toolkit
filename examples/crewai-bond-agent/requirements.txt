@@ -1,0 +1,4 @@
+crewai==1.15.50
+crewai-tools==1.15.50
+mcp==1.30.0
+mcpadapt==0.1.20

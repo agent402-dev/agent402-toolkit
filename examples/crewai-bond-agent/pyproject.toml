@@ -1,0 +1,11 @@
+[project]
+name = "crewai-bond-agent"
+version = "0.1.0"
+description = "CrewAI buyer agent for Agent402 Bond v2, driven over MCP"
+requires-python = ">=3.10"
+dependencies = [
+    "crewai==1.15.50",
+    "crewai-tools==1.15.50",
+    "mcp==1.30.0",
+    "mcpadapt==0.1.20",
+]
