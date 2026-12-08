@@ -1,0 +1,27 @@
+{
+  "name": "vercel-ai-bond-agent",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "tsx agent.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@ai-sdk/google": "4.0.133",
+    "@ai-sdk/mcp": "2.0.110",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@solana/web3.js": "1.98.4",
+    "ai": "7.1.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  },
+  "private": true,
+  "type": "module"
+}
