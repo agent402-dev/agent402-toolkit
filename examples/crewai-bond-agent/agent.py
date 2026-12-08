@@ -2,13 +2,14 @@
 
 The agent gets the five Bond v2 tools (bond_v2_quote, bond_v2_start,
 bond_v2_result, bond_v2_accept, bond_v2_settle) from the pay-mcp stdio
-MCP server that `demo.ts --serve` prints. The client is built from the
-printed command/args/env unchanged (plus X402_BOND_CONFIRM_ABOVE_USD=3
-on the local fork, where the CrewAI client cannot show the purchase
-confirmation form).
+MCP server that `demo.ts --serve` prints, plus a local-fork-only
+`advance_fork_clock` tool that moves the Surfpool clock past one deal's
+deadline. The MCP client is built from the printed command/args/env
+unchanged (plus X402_BOND_CONFIRM_ABOVE_USD=3 on the local fork, where the
+CrewAI client cannot show the purchase confirmation form).
 
-This segment wires the agent and the two run tasks; the two-round
-driver lives in run.py.
+run.py wraps each tool so it prints the buyer and seller USDC balance
+before and after every call, and drives the two runs described here.
 """
 
 import json
@@ -30,6 +31,7 @@ BOND_V2_TOOLS = (
 DEFAULT_CONFIG = Path(os.environ.get("MCP_CONFIG", "mcp-config.json"))
 MODEL = os.environ.get("CREWAI_MODEL", "openai/sn-deepseek-v4-1-flash-1017")
 GATEWAY_BASE_URL = os.environ.get("OPENAI_BASE_URL", "http://100.87.83.110:3065/v1")
+SELLER_URL = os.environ.get("BOND_DEMO_URL", "http://127.0.0.1:8791")
 
 
 def load_server_params(config_path: Path = DEFAULT_CONFIG) -> StdioServerParameters:
@@ -62,10 +64,13 @@ def build_agent(tools) -> Agent:
         ),
         backstory=(
             "You are a buyer's agent on a local Surfpool fork of Solana "
-            "mainnet. You use only the five Bond v2 tools from pay-mcp. "
-            "You never invent amounts or addresses: every action goes "
-            "through a tool against http://127.0.0.1:8791, and you read "
-            "the terms and results the tools return."
+            "mainnet. You use the five Bond v2 tools from pay-mcp and one "
+            "local-fork helper, advance_fork_clock. You never invent "
+            "amounts or addresses: every action goes through a tool "
+            f"against {SELLER_URL}, and you read the terms and results "
+            "the tools return. Call the tools one at a time, in order, "
+            "and pass the deal address that bond_v2_start returns to "
+            "every later call."
         ),
         tools=tools,
         llm=MODEL,
@@ -74,36 +79,57 @@ def build_agent(tools) -> Agent:
 
 
 def run_one_task(agent: Agent) -> Task:
-    """Run 1 skeleton: open a no-deliver deal, watch, settle. Not run yet."""
+    """Run 1: open a no-deliver deal, let the deadline pass, settle."""
     return Task(
         description=(
-            "Run 1 (seller default). Call bond_v2_quote on "
-            "http://127.0.0.1:8791 and report the terms (price, seller "
-            "bond, buyer deposit). If accepted, call bond_v2_start with "
-            "input containing 'no-deliver'. The seller will not deliver. "
-            "Report the deal address. (Watching and settling are wired "
-            "in the next segment.)"
+            "Run 1 (the seller defaults). Work in this exact order and "
+            "report each step's result:\n"
+            f"1. bond_v2_quote on {SELLER_URL}; report the terms.\n"
+            "2. bond_v2_start on the same URL with input "
+            '"no-deliver demo job". The seller never delivers. Keep the '
+            "returned deal address.\n"
+            "3. bond_v2_result on the same URL and deal. It should say "
+            "the work is not delivered / not marked (the seller broke its "
+            "promise). Report what it says.\n"
+            "4. bond_v2_settle on the deal now. It should be refused "
+            "because the deadline has not passed yet. Report the refusal.\n"
+            "5. advance_fork_clock on the deal to move the fork clock "
+            "past deliver_by + grace. Report the returned clock.\n"
+            "6. bond_v2_settle on the deal again. It should return done "
+            "and close the deal, returning the buyer deposit and the "
+            "seller bond. Report the result."
         ),
         expected_output=(
-            "The quote terms and, if the deal opened, the deal address."
+            "The quote terms; the deal address; the not-delivered result; "
+            "the refused early settle; the advanced clock; and the final "
+            "settle result (done) with the buyer and seller USDC balances "
+            "after each step."
         ),
         agent=agent,
     )
 
 
 def run_two_task(agent: Agent) -> Task:
-    """Run 2 skeleton: open a delivered deal, verify, accept, settle."""
+    """Run 2: open a delivered deal, verify, accept, settle and close."""
     return Task(
         description=(
-            "Run 2 (delivered). Call bond_v2_quote and open a deal with a "
-            "delivery input. Once the fork clock passes the deadline, "
-            "call bond_v2_result to verify the work, bond_v2_accept good "
-            "work, then bond_v2_settle to claim and close. Report the "
-            "USDC balance change. (Wired in the next segment.)"
+            "Run 2 (the seller delivers). Work in this exact order and "
+            "report each step's result:\n"
+            f"1. bond_v2_start on {SELLER_URL} with input "
+            '"Agent402 demo: delivered". Keep the returned deal address.\n'
+            "2. bond_v2_result on the same URL and deal. It should be "
+            "verified, and the work should be the input in upper case. "
+            "Confirm the on-chain output hash matches.\n"
+            "3. bond_v2_accept on the deal to accept the work and pay the "
+            "balance.\n"
+            "4. bond_v2_settle on the deal to claim and close it. Report "
+            "the result."
         ),
         expected_output=(
-            "The verified work, the accept result, and the buyer's net "
-            "USDC change for the delivered run."
+            "The deal address; the verified work (input in upper case); "
+            "the accept result; and the final settle result that closes "
+            "the deal, with the buyer and seller USDC balances after each "
+            "step."
         ),
         agent=agent,
     )

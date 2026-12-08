@@ -2,3 +2,6 @@ crewai==1.15.50
 crewai-tools==1.15.50
 mcp==1.30.0
 mcpadapt==0.1.20
+solana==0.36.9
+solders==0.26.0
+litellm==1.112.3
