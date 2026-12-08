@@ -24,9 +24,9 @@ fork and throwaway wallets created by the demo server.
   (`surfpool start --network mainnet --no-tui --slot-time 100`, see the
   fork-clock note below)
 - Python 3.10 or newer
-- An LLM key. This example points CrewAI at the in-box gateway: set
-  `OPENAI_API_KEY` (the key file is read into the env, never written to the
-  repo), `OPENAI_BASE_URL=http://100.87.83.110:3065/v1`, and
+- An LLM key. This example points CrewAI at an OpenAI-compatible endpoint:
+  set `OPENAI_API_KEY` (the key file is read into the env, never written to
+  the repo), `OPENAI_BASE_URL` (the endpoint base URL), and
   `CREWAI_MODEL=openai/sn-deepseek-v4-1-flash-1017` (a model with tool calling).
 
 ## Three terminals (all from the repository root)
@@ -81,7 +81,7 @@ written to `run-<mode>-output.txt` in this folder (override with the
 `RUN_OUTPUT` environment variable).
 
 ```sh
-# with the gateway key loaded as above
+# with the OpenAI-compatible endpoint and key env set as above
 python run.py run1     # the seller does not deliver -> settle after the deadline
 python run.py run2     # the seller delivers -> verify, accept, settle
 ```
@@ -169,4 +169,4 @@ Every dependency is pinned to an exact version in `requirements.txt` (and
 `pydantic>=2.13` (which CrewAI 1.15.50 rejects); with these pins a fresh
 install resolves to `pydantic` 2.12.x, within CrewAI's range. `solana` and
 `solders` are used only to read the buyer and seller USDC balances, and
-`litellm` lets CrewAI reach the `openai/<model>` gateway.
+`litellm` lets CrewAI reach the `openai/<model>` endpoint.
