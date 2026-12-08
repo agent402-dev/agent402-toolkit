@@ -1,0 +1,13 @@
+{
+  "name": "vercel-ai-sdk-bond-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node agent.mjs" },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "2.0.30",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ai": "6.0.100",
+    "zod": "4.6.7"
+  }
+}
