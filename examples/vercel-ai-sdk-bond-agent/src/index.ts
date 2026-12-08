@@ -1,16 +1,17 @@
-import { tool } from 'ai';
+import { generateText, stepCountIs, tool } from 'ai';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
-// Vercel AI SDK example: a buyer drives the real @agent402-dev/pay-mcp Bond v2
-// tools against the local Surfpool fork served by
+// Vercel AI SDK example: a buyer agent drives the real @agent402-dev/pay-mcp
+// Bond v2 tools against the local Surfpool fork served by
 // `packages/pay-mcp/examples/bond-v2-demo/demo.ts --serve`.
 //
 //   1. surfpool start --network mainnet --no-tui            (another terminal)
 //   2. npx tsx packages/pay-mcp/examples/bond-v2-demo/demo.ts --serve   (another terminal)
-//   3. npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json
+//   3. GROQ_API_KEY=<your Groq API key> npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json
 //
 // The demo prints the MCP config path when it starts serving. The config's env
 // points at a throwaway buyer key the demo creates and deletes; do not copy it
@@ -19,20 +20,38 @@ import { z } from 'zod';
 // purchase confirmation the MCP server would otherwise ask for through
 // elicitation does not block a client that cannot show the form.
 //
-// The driver is DETERMINISTIC: the Bond v2 tools are defined once with the
-// Vercel AI SDK's tool() (below) and then executed in the fixed order the two
-// scenes require — quote, start, settle-too-early (refused), advance the fork
-// clock, settle and claim; then quote, start, result, accept, settle. No model
-// picks the steps, so the run is reproducible and the printed output is a
-// stable proof of the on-chain flow. After every phase the harness reads the
-// buyer's USDC balance straight from the fork RPC and checks it against the
-// expected value; the process exits non-zero if any check fails.
+// The driver is a REAL MODEL: the Bond v2 tools are defined once with the
+// Vercel AI SDK's tool() (below) and a language model served by Groq
+// (free tier, OpenAI-compatible endpoint) decides every step through the AI
+// SDK's generateText tool-calling loop. The harness only sets the scene goals,
+// moves the fork clock between the two halves of scene 1 (the fork clock does
+// not move by itself), and — after every phase — reads the buyer's USDC
+// balance straight from the fork RPC and checks it against the expected value;
+// the process exits non-zero if any check fails.
 
 const configPath = process.argv[2] ?? process.env.MCP_CONFIG;
 if (!configPath) {
   console.error('Usage: npm start -- <path to the mcp-config.json printed by demo.ts --serve>');
   process.exit(1);
 }
+
+const llmKey = process.env.GROQ_API_KEY ?? process.env.LLM_API_KEY;
+if (!llmKey) {
+  console.error('Set GROQ_API_KEY to a Groq API key (free tier at console.groq.com).');
+  process.exit(1);
+}
+const llm = createOpenAICompatible({
+  name: 'groq',
+  baseURL: process.env.LLM_BASE_URL ?? 'https://api.groq.com/openai/v1',
+  apiKey: llmKey,
+  headers: {
+    // api.groq.com sits behind Cloudflare, which rejects some default HTTP
+    // client user-agents; a browser UA passes with our own key.
+    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+  },
+});
+const MODEL_ID = process.env.MODEL_ID ?? 'openai/gpt-oss-120b';
+const model = llm(MODEL_ID);
 
 const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
   mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
@@ -103,13 +122,19 @@ function check(label: string, actual: number, expected: number) {
   if (!ok) failures.push(`${label}: got ${actual}, expected ${expected}`);
 }
 function expectText(label: string, output: unknown, needle: string) {
-  const ok = JSON.stringify(output).includes(needle);
+  // Tool results arrive as MCP content whose text is pretty-printed JSON;
+  // after JSON.stringify the inner quotes are escaped (\"). Unescape before
+  // matching so needles can be written plainly ('"refused"'). Callers pass
+  // the already-stringified results, so only stringify non-strings.
+  const raw = typeof output === 'string' ? output : JSON.stringify(output);
+  const haystack = raw.replace(/\\"/g, '"');
+  const ok = haystack.includes(needle);
   console.log(`  [check] ${label}: ${ok ? 'ok' : `MISMATCH (wanted ${needle})`}`);
   if (!ok) failures.push(`${label}: output did not contain ${needle}`);
 }
 
 // --- MCP connection ----------------------------------------------------------
-const client = new Client({ name: 'vercel-ai-sdk-bond-agent', version: '0.1.0' });
+const client = new Client({ name: 'vercel-ai-sdk-bond-agent', version: '0.2.0' });
 await client.connect(
   new StdioClientTransport({
     command: server.command,
@@ -201,21 +226,64 @@ async function advanceFork(deal: string) {
   return body;
 }
 
-// --- deterministic driver ------------------------------------------------------
-let callSeq = 0;
-async function call(name: string, args: BondArgs): Promise<any> {
-  console.log(`  [tool call]   ${name}(${JSON.stringify(args)})`);
-  const out = await sdkTools[name].execute(args, { toolCallId: `call-${++callSeq}`, messages: [] });
-  console.log(`  [tool result] ${name} -> ${JSON.stringify(out).slice(0, 700)}`);
-  return out;
-}
-function extractDeal(startOutput: unknown): string {
-  const m = JSON.stringify(startOutput).match(/"deal\\?":\s*\\?"([1-9A-HJ-NP-Za-km-z]{32,44})\\?"/);
-  if (!m) throw new Error('bond_v2_start result has no deal address');
-  return m[1];
+// --- model driver --------------------------------------------------------------
+// The model picks every tool call. The harness gives it one scene goal at a
+// time, then inspects the steps it actually took: the tool results are logged
+// verbatim and the balance checks below stay the hard gate.
+const SYSTEM = [
+  'You are a buyer agent in a local demo. You act only through the bond_v2_* tools provided.',
+  `The only seller is ${SELLER_URL}; always pass that exact url where a tool takes one.`,
+  'When a tool result contains a deal address, copy it character for character into later calls — never invent, shorten, or placeholder an address.',
+  'Follow the step order in the task exactly. Make one tool call at a time and wait for its result before deciding the next call.',
+  'When the task is complete, stop calling tools and reply with one short line.',
+].join('\n');
+
+interface AgentRun {
+  calledTools: string[];
+  resultsJson: string;
+  dealFromStart: string | null;
 }
 
-console.log(`\n=== Vercel AI SDK Bond v2 example (local Surfpool fork, deterministic driver) ===`);
+async function runAgent(label: string, prompt: string, maxSteps: number): Promise<AgentRun> {
+  console.log(`  [agent] ${label}: asking model ${MODEL_ID} (${maxSteps} steps max)`);
+  const res = await generateText({
+    model,
+    system: SYSTEM,
+    prompt,
+    tools: sdkTools,
+    stopWhen: stepCountIs(maxSteps),
+    temperature: 0,
+  });
+  const calledTools: string[] = [];
+  const resultChunks: string[] = [];
+  let dealFromStart: string | null = null;
+  for (const step of res.steps) {
+    for (const tc of step.toolCalls ?? []) {
+      calledTools.push(tc.toolName);
+      console.log(`  [tool call]   ${tc.toolName}(${JSON.stringify((tc as any).input ?? {})})`);
+    }
+    for (const tr of step.toolResults ?? []) {
+      const out = (tr as any).output;
+      resultChunks.push(JSON.stringify(out));
+      console.log(`  [tool result] ${tr.toolName} -> ${JSON.stringify(out).slice(0, 700)}`);
+      if (tr.toolName === 'bond_v2_start' && !dealFromStart) {
+        const m = JSON.stringify(out).match(/"deal\\?":\s*\\?"([1-9A-HJ-NP-Za-km-z]{32,44})\\?"/);
+        if (m) dealFromStart = m[1];
+      }
+    }
+  }
+  console.log(`  [agent] ${label}: model called [${calledTools.join(', ')}]; final text: ${res.text.trim().slice(0, 200)}`);
+  return { calledTools, resultsJson: resultChunks.join('\n'), dealFromStart };
+}
+
+function expectCalls(label: string, run: AgentRun, expected: string[]) {
+  const ok = JSON.stringify(run.calledTools) === JSON.stringify(expected);
+  console.log(`  [check] ${label}: ${ok ? 'ok' : `MISMATCH (called ${JSON.stringify(run.calledTools)}, wanted ${JSON.stringify(expected)})`}`);
+  if (!ok) failures.push(`${label}: model called ${JSON.stringify(run.calledTools)}, wanted ${JSON.stringify(expected)}`);
+}
+
+console.log(`\n=== Vercel AI SDK Bond v2 example (local Surfpool fork, model-driven via Groq) ===`);
+console.log(`model:  ${MODEL_ID} (Groq, Vercel AI SDK generateText)`);
 console.log(`seller: ${SELLER_URL}`);
 console.log(`rpc:    ${rpcUrl}`);
 console.log(`buyer:  ${buyerPubkey}`);
@@ -225,21 +293,28 @@ const startBalance = await buyerUsdc();
 console.log(`\n=== Scene 1: seller does not deliver ===`);
 console.log(`  buyer USDC before open: ${startBalance.toFixed(2)}`);
 
-await call('bond_v2_quote', { url: SELLER_URL });
-const start1 = await call('bond_v2_start', { url: SELLER_URL, input: 'no-deliver' });
-const deal1 = extractDeal(start1);
+const s1a = await runAgent(
+  'scene 1 part 1',
+  `Task, in this exact order: (1) call bond_v2_quote for the seller; (2) call bond_v2_start with input "no-deliver"; (3) call bond_v2_settle with the deal address returned by step 2. The settle in step 3 is expected to be refused because the delivery deadline has not passed — that refusal is the correct outcome. Then stop.`,
+  6,
+);
+expectCalls('scene 1 part 1 tool sequence', s1a, ['bond_v2_quote', 'bond_v2_start', 'bond_v2_settle']);
+if (!s1a.dealFromStart) throw new Error('scene 1: model never produced a deal address from bond_v2_start');
+const deal1 = s1a.dealFromStart;
 const afterOpen = await buyerUsdc();
 console.log(`  buyer USDC after open: ${afterOpen.toFixed(2)}`);
 check('scene 1 deposit locked at open (-0.2)', afterOpen, startBalance - 0.2);
-
-const earlySettle = await call('bond_v2_settle', { deal: deal1 });
-expectText('scene 1 early settle is refused', earlySettle, '\\"refused\\"');
-const afterRefused = await buyerUsdc();
-check('scene 1 refused settle moved nothing', afterRefused, afterOpen);
+expectText('scene 1 early settle is refused', s1a.resultsJson, '"refused"');
+check('scene 1 refused settle moved nothing', await buyerUsdc(), afterOpen);
 
 await advanceFork(deal1);
-const settle1 = await call('bond_v2_settle', { deal: deal1 });
-expectText('scene 1 settle after the deadline succeeds', settle1, '\\"done\\"');
+const s1b = await runAgent(
+  'scene 1 part 2',
+  `Task: call bond_v2_settle once with deal "${deal1}". The delivery deadline has now passed, so this settle should succeed. Then stop.`,
+  3,
+);
+expectCalls('scene 1 part 2 tool sequence', s1b, ['bond_v2_settle']);
+expectText('scene 1 settle after the deadline succeeds', s1b.resultsJson, '"done"');
 const afterSettle1 = await buyerUsdc();
 console.log(`  buyer USDC after settle: ${afterSettle1.toFixed(2)}`);
 check('scene 1 settle returns deposit + seller bond (+0.7)', afterSettle1, afterOpen + 0.7);
@@ -250,15 +325,15 @@ const beforeScene2 = await buyerUsdc();
 console.log(`\n=== Scene 2: seller delivers — verify, accept, settle ===`);
 console.log(`  buyer USDC before scene 2: ${beforeScene2.toFixed(2)}`);
 
-await call('bond_v2_quote', { url: SELLER_URL });
-const start2 = await call('bond_v2_start', { url: SELLER_URL, input: 'hello' });
-const deal2 = extractDeal(start2);
-const result2 = await call('bond_v2_result', { url: SELLER_URL, deal: deal2 });
-expectText('scene 2 result verified against the on-chain output hash', result2, '\\"verified\\"');
-const accept2 = await call('bond_v2_accept', { url: SELLER_URL, deal: deal2 });
-expectText('scene 2 accept pays the balance', accept2, '\\"accepted\\"');
-const settle2 = await call('bond_v2_settle', { deal: deal2 });
-expectText('scene 2 settle closes the deal', settle2, '\\"done\\"');
+const s2 = await runAgent(
+  'scene 2',
+  `Task, in this exact order: (1) call bond_v2_quote for the seller; (2) call bond_v2_start with input "hello"; (3) call bond_v2_result with the deal address returned by step 2; (4) call bond_v2_accept with the same deal address; (5) call bond_v2_settle with the same deal address. Then stop.`,
+  8,
+);
+expectCalls('scene 2 tool sequence', s2, ['bond_v2_quote', 'bond_v2_start', 'bond_v2_result', 'bond_v2_accept', 'bond_v2_settle']);
+expectText('scene 2 result verified against the on-chain output hash', s2.resultsJson, '"verified"');
+expectText('scene 2 accept pays the balance', s2.resultsJson, '"accepted"');
+expectText('scene 2 settle closes the deal', s2.resultsJson, '"done"');
 const afterScene2 = await buyerUsdc();
 console.log(`  buyer USDC after scene 2: ${afterScene2.toFixed(2)}`);
 check('scene 2 net (buyer pays the 2.5 USDC price)', afterScene2, beforeScene2 - 2.5);
