@@ -21,7 +21,8 @@ fork and throwaway wallets created by the demo server.
 
 - Node.js 20 or newer
 - [Surfpool](https://solana.com/docs/tools/surfpool/toolchain/getting-started)
-  (`surfpool start --network mainnet --no-tui`)
+  (`surfpool start --network mainnet --no-tui --slot-time 100`, see the
+  fork-clock note below)
 - Python 3.10 or newer
 - An LLM key. This example points CrewAI at the in-box gateway: set
   `OPENAI_API_KEY` (the key file is read into the env, never written to the
@@ -30,11 +31,21 @@ fork and throwaway wallets created by the demo server.
 
 ## Three terminals (all from the repository root)
 
-1. Start the fork and leave it running:
+1. Start a fresh fork and leave it running:
 
    ```sh
-   surfpool start --network mainnet --no-tui
+   surfpool start --network mainnet --no-tui --slot-time 100
    ```
+
+   Use a fresh fork for every group of runs: a fork that has been up for a
+   while drifts ahead of real time, and then `advance_fork_clock`
+   (`POST /fork/advance`) fails. On a machine whose own clock is set back
+   from the remote datasource's recent slot time, even a default fresh fork
+   starts ahead and keeps drifting, so `--slot-time 100` (a small positive
+   slot time) is used: the fork is anchored to real time and time travel
+   works. `--slot-time 0` freezes the clock and is not usable here, because
+   `surfnet_timeTravel` then answers "Cannot calculate time travel with zero
+   slot time". See "Fork clock" below.
 
 2. Start the demo (seller + fork wallets), print the MCP config, and wait:
 
@@ -86,6 +97,18 @@ Run 2 (`delivered`): `bond_v2_start` with input `Agent402 demo: delivered`,
 `AGENT402 DEMO: DELIVERED`, matching the on-chain output hash),
 `bond_v2_accept`, then `bond_v2_settle` (`done`, closes the deal).
 
+## The settle response on a closed deal
+
+`bond_v2_settle` reads the deal account first. A Bond v2 deal account is
+removed once the deal is settled and both the buyer's and the seller's shares
+are claimed; the first settle that claims both closes it. Calling
+`bond_v2_settle` again on that deal then finds no account and answers
+`refused` with `not an Agent402 Bond v2 deal (or already closed)`. That is
+deterministic, not a race: the deal is already fully closed, the money has
+already moved, and settling again cannot change anything. When this appears
+on the last settle of a run, the settlement has landed; the `[balance]` print
+(a chain read) is what to trust, not the tool's word on that last call.
+
 ## Measured results
 
 One `--serve` session, buyer and seller start with 5.0 USDC each:
@@ -107,6 +130,25 @@ One `--serve` session, buyer and seller start with 5.0 USDC each:
 Both deals were closed on chain (their accounts were removed and the rent
 returned).
 
+The agent's own prose summary at the end of a run has been wrong about the
+balances (for example it says a run's net was 0 when the chain shows
++0.5). Read the `[balance]` lines: they are the on-chain figures. `run.py`
+also prints the `=== <mode>: final balances: ...` line from the same chain
+read, and writes the full transcript to `RUN_OUTPUT`.
+
+## Fork clock
+
+`advance_fork_clock` moves the Surfpool clock past one deal's
+`deliver_by + grace` with `POST /fork/advance` at the demo server, which calls
+`surfnet_timeTravel`. Surfpool's clock is tied to the datasource's most recent
+slot time and advances as slots are produced, so a fork that has been up for a
+while drifts ahead of wall-clock time and `markDeadline` can already be in the
+past — `surfnet_timeTravel` then refuses ("Cannot travel to past timestamp")
+and the advance answers HTTP 500. Start a fresh fork for every group of runs.
+When this machine's real clock is behind the remote slot time, even a fresh
+default fork starts about an hour ahead and drifts further; `--slot-time 100`
+anchors a fresh fork to real time and time travel works.
+
 ## env notes
 
 - `mcp-config.json` `command`/`args`/`env` are used unchanged. On this local
@@ -120,9 +162,11 @@ returned).
 
 ## Dependencies
 
-`requirements.txt` pins `crewai==1.15.50`, `crewai-tools==1.15.50`,
+Every dependency is pinned to an exact version in `requirements.txt` (and
+`pyproject.toml`): `crewai==1.15.50`, `crewai-tools==1.15.50`,
 `mcp==1.30.0`, `mcpadapt==0.1.20`, `solana==0.36.9`, `solders==0.26.0` and
 `litellm==1.112.3`. `solana` 0.36.9 is the newest release that does not force
-`pydantic>=2.13` (which CrewAI 1.15.50 rejects); `solana`/`solders` are used
-only to read the buyer and seller USDC balances, and `litellm` lets CrewAI
-reach the `openai/<model>` gateway.
+`pydantic>=2.13` (which CrewAI 1.15.50 rejects); with these pins a fresh
+install resolves to `pydantic` 2.12.x, within CrewAI's range. `solana` and
+`solders` are used only to read the buyer and seller USDC balances, and
+`litellm` lets CrewAI reach the `openai/<model>` gateway.
