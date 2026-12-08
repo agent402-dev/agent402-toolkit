@@ -1,0 +1,21 @@
+{
+  "name": "ai-sdk-bond-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vercel AI SDK agent that buys an Agent402 Bond v2 job through the real pay-mcp MCP tools on a local Surfpool fork and gets the deposit plus the seller bond back when the seller does not deliver",
+  "scripts": {
+    "start": "tsx src/agent.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.110",
+    "@ai-sdk/openai": "4.0.130",
+    "ai": "7.1.1"
+  },
+  "devDependencies": {
+    "tsx": "4.23.15"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
