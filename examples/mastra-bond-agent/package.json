@@ -1,0 +1,21 @@
+{
+  "name": "mastra-bond-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --types node src/index.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.132",
+    "@mastra/core": "1.87.0",
+    "@mastra/mcp": "2.12.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
