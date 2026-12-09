@@ -1,0 +1,19 @@
+[project]
+name = "pydantic-ai-bond-agent"
+version = "0.1.0"
+description = "PydanticAI agent buying Agent402 Bond v2 jobs over MCP on a local Surfpool mainnet fork"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "httpx2==2.18.1",
+    "pydantic-ai-slim[mcp,openai]==2.79.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+python_files = ["test_*.py"]
