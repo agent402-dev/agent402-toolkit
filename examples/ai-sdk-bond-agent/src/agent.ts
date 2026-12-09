@@ -23,7 +23,7 @@ import https from 'node:https';
 import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { createOpenAI } from '@ai-sdk/openai';
-import { stepCountIs, streamText, type ModelMessage, type StepResult } from 'ai';
+import { stepCountIs, generateText, type ModelMessage, type StepResult } from 'ai';
 
 const USDC = 1_000_000n;
 
@@ -92,7 +92,10 @@ const provider = createOpenAI({
   fetch: fetchWithUserAgent,
 });
 // .responses() keeps the model on POST /v1/responses, where OpenAI and OpenAI-compatible gateways accept tool calls.
-const model = provider.responses(modelId);
+// OPENAI_API=chat sends POST /v1/chat/completions instead, for servers that do not implement the Responses API
+// (Ollama; a llama.cpp server serves both).
+const apiStyle = process.env.OPENAI_API ?? 'responses';
+const model = apiStyle === 'chat' ? provider.chat(modelId) : provider.responses(modelId);
 
 let failed = 0;
 const check = (ok: boolean, label: string) => {
@@ -115,7 +118,11 @@ const transport = new StdioMCPTransport({
   stderr: 'inherit',
 });
 const mcp = await createMCPClient({ transport, clientName: 'ai-sdk-bond-agent', version: '0.1.0' });
-const tools = await mcp.tools();
+// The agent may only use the tools the system prompt names. The demo server also exposes token checks and the bond v1
+// tools, which this example never calls; leaving them out keeps every request's tool schema to the handful of tools the
+// job actually needs (a small local model notices the difference).
+const allTools = await mcp.tools();
+const tools = Object.fromEntries(Object.entries(allTools).filter(([name]) => name === 'wallet_status' || name.startsWith('bond_v2_')));
 console.log(`MCP tools available to the agent: ${Object.keys(tools).filter((n) => n.startsWith('bond_v2') || n === 'wallet_status').join(', ')}`);
 
 // --- reading what the model did from the tool records -------------------------------------------------------------
@@ -182,9 +189,13 @@ async function generateWithRetry() {
   const attempts = Number(process.env.MODEL_RETRIES ?? 8);
   for (let attempt = 1; ; attempt++) {
     try {
-      // streamText keeps the tool loop and gives the same steps; the token stream is simply drained.
-      const run = streamText({ model, instructions, tools, stopWhen: stepCountIs(12), messages,
-        providerOptions: { openai: { reasoningEffort: process.env.REASONING_EFFORT ?? 'medium' } } });
+      // reasoningEffort is a Responses API knob; a chat-completions server (normally a local model) only gets it when
+      // REASONING_EFFORT is set explicitly.
+      const reasoningEffort = process.env.REASONING_EFFORT ?? (apiStyle === 'chat' ? undefined : 'medium');
+      // generateText keeps the tool loop and gives the same steps. The example never uses a token stream, and a plain
+      // request also works with a server that streams fewer event types than OpenAI does (llama.cpp's /v1/responses).
+      const run = await generateText({ model, instructions, tools, stopWhen: stepCountIs(12), messages,
+        providerOptions: reasoningEffort ? { openai: { reasoningEffort } } : undefined });
       const text = await run.text;
       const steps: StepResult<typeof tools>[] = await run.steps;
       const response = await run.response;

@@ -23,23 +23,29 @@ funds is involved, and the key file stays in the demo's temp folder (deleted whe
 - Node.js 20 or newer
 - [Surfpool](https://solana.com/docs/tools/surfpool/toolchain/getting-started) (tested with 1.7.0), started as the
   demo README says: `surfpool start --network mainnet --no-tui`
-- An LLM with tool calling, reachable through the OpenAI Responses API. Any OpenAI-compatible gateway works
-  (`OPENAI_BASE_URL`, and `OPENAI_EXTRA_HEADERS` if it wants extra headers).
+- An LLM with tool calling. By default it is reached through the OpenAI Responses API, which is what OpenAI and
+  OpenAI-compatible gateways serve; `OPENAI_API=chat` uses `/v1/chat/completions` instead, for servers that do not
+  implement the Responses API. `OPENAI_BASE_URL` is only needed for a non-OpenAI endpoint and `OPENAI_EXTRA_HEADERS`
+  only if that endpoint wants extra headers. No hosted key is required: see
+  [Local model, no hosted key](#local-model-no-hosted-key).
 
 ## Run it
 
-From a fresh clone of this repository (`npm install` at the repository root as usual):
+From a fresh clone of this repository:
 
 ```sh
+# from the repository root, first
+npm install
+
 # terminal 1: the local mainnet fork
 surfpool start --network mainnet --no-tui
 
 # terminal 2: the demo seller, which also prints the stdio MCP config for any agent framework
 npx tsx packages/pay-mcp/examples/bond-v2-demo/demo.ts --serve
 
-# terminal 3
+# terminal 3, from the repository root
 cd examples/ai-sdk-bond-agent
-npm install
+npm install                           # the example's own dependencies
 export OPENAI_API_KEY=sk-...          # see .env.example; MODEL defaults to gpt-5-mini
 npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json   # the path terminal 2 printed
 ```
@@ -47,9 +53,44 @@ npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json   # the path terminal 2 prin
 `npm start -- <path>` reads that JSON, connects to the printed `agent402-pay` stdio server with `@ai-sdk/mcp`, and
 gives the model the MCP tool set. Then it runs the two scenes above in one conversation.
 
-Options (environment): `MODEL` (default `gpt-5-mini`), `OPENAI_BASE_URL`, `OPENAI_EXTRA_HEADERS` (JSON),
-`OPENAI_USER_AGENT` and `OPENAI_H1_CLOSE=1` for gateways that only serve known coding clients or reject keep-alive,
-`REASONING_EFFORT` (`medium`), `MODEL_RETRIES` (8), `BOND_SELLER_URL` (default `http://127.0.0.1:8791`).
+Options (environment). `OPENAI_API_KEY` is the only required one; all of the following are optional: `MODEL`
+(default `gpt-5-mini`), `OPENAI_API` (`responses` by default, `chat` for a server that only serves
+`/v1/chat/completions`), `OPENAI_BASE_URL` (only for a non-OpenAI endpoint), `OPENAI_EXTRA_HEADERS` (JSON, only if
+that endpoint wants extra headers), `OPENAI_USER_AGENT` and `OPENAI_H1_CLOSE=1` (only for gateways that serve known
+coding clients or reject keep-alive), `REASONING_EFFORT` (default `medium`, Responses API only), `MODEL_RETRIES` (8),
+`BOND_SELLER_URL` (default `http://127.0.0.1:8791`).
+
+## Local model, no hosted key
+
+The same goal-level prompts run against an open-weight model on your own machine; the harness, the tool loop and the
+checks do not change - only the endpoint and model id do.
+
+```sh
+# llama.cpp (tested: b13086, Qwen2.5-7B-Instruct Q4_K_M, CPU only); --jinja gives it the model's tool template
+llama-server -m qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf --host 127.0.0.1 --port 8100 -c 16384 --jinja
+
+# or Ollama
+ollama pull qwen2.5:7b          # and `ollama serve` if it is not already running
+```
+
+Then terminal 3 from [Run it](#run-it), with that endpoint instead of OpenAI:
+
+```sh
+export OPENAI_API_KEY=local                       # any non-empty value; nothing goes to a hosted service
+export OPENAI_BASE_URL=http://127.0.0.1:8100/v1   # Ollama: http://127.0.0.1:11434/v1
+export MODEL=qwen2.5-7b-instruct                  # Ollama: qwen2.5:7b
+export OPENAI_API=chat                            # llama.cpp and Ollama: see below
+npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json
+```
+
+`OPENAI_API=chat` is needed here because neither llama.cpp nor Ollama implements the whole Responses API: llama.cpp
+answers the first request but rejects the follow-up that carries a tool result (`Cannot determine type of 'item'`),
+while `/v1/chat/completions` handles the same tool loop in both. Everything else - the MCP server, the tools, the
+prompts, the balances and the checks - is identical to the hosted run.
+
+A local model is terser and slower than `gpt-5-mini`, but it drives the same tool calls and the same balances: run 1
+locks the 0.2 USDC deposit and settles for +0.7 USDC when nothing arrives, run 2 verifies the delivered work, accepts
+it and pays the 2.5 USDC price.
 
 ## What you see
 
@@ -92,4 +133,7 @@ during the conversation - the same numbers the agent reports - not from anything
   rules is loosened, and the 0.5 USDC seller bond still has to come from the seller.
 - **The clock.** Only the harness moves it, once, between the two halves of run 1, using the demo's own endpoint. The
   agent is told the deadline has passed; it is not told what to conclude.
+- **Tool set.** The agent is handed `wallet_status` and the `bond_v2_*` tools the demo seller prints. The demo server
+  also offers token-check and bond v1 tools that this example never calls; they are not passed to the model, which
+  keeps each request's tool schema small enough for a 3B local model.
 - **Local fork only.** The demo refuses a non-local `BOND_RPC`, and this example never sets one.
