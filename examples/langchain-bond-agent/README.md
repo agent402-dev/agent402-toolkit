@@ -1,11 +1,13 @@
 # LangChain bond agent
 
-A [LangGraph](https://docs.langchain.com/oss/javascript/langgraph) buyer that takes one Agent402 Bond v2 job from the local demo seller. The model calls `@agent402-dev/pay-mcp` over stdio MCP. Two scenes run against one `demo.ts --serve` session:
+A [LangGraph](https://docs.langchain.com/oss/javascript/langgraph) buyer that takes one Agent402 Bond v2 job from the local demo seller. The model calls `@agent402-dev/pay-mcp` over stdio MCP. Two scenes run against one `demo.ts --serve` session.
 
-1. **The seller does not deliver.** Job input `no-deliver`. The buyer quotes, opens the deal (buyer −0.2 USDC, seller bond −0.5 USDC), sees `not_delivered`, and is refused by `bond_v2_settle` before the deadline. The harness then `POST`s `/fork/advance`. The buyer settles with no further confirmation and receives +0.7 USDC (its deposit plus the seller bond). Net +0.5 USDC.
-2. **The seller delivers.** Job input `Agent402 demo: delivered`. `bond_v2_result` must come back `verified` with the on-chain output hash and the upper-cased work. Only then does the buyer call `bond_v2_accept` and `bond_v2_settle`. Buyer net −2.5 USDC, seller net +2.5 USDC, and the deal account is closed.
+`npm run demo` is free choice. Every turn offers all five tools (`bond_v2_quote`, `bond_v2_start`, `bond_v2_result`, `bond_v2_accept`, `bond_v2_settle`). The model decides which to call and when. A call that names a url other than the demo seller is not sent; the model gets that refusal as the tool result. Every other call is sent, including one that is early or out of order, and the tool's own result comes back so the model can choose again.
 
-The graph checks every tool argument before the call is sent. A URL other than the demo seller, a different job input, or a different deal address is not forwarded. `bond_v2_accept` is not called unless the result is `verified`. Balances are read from the fork and compared with those deltas. `wallet_status` must show the same buyer USDC and `confirmAboveUsd` 3 before either scene starts.
+1. **The seller does not deliver.** Job input `no-deliver`. When `bond_v2_settle` is refused because the deadlines have not passed, the harness `POST`s `/fork/advance` and tells the model the clock moved. It does not name the next tool. After the claim the buyer is net +0.5 USDC and the deal account is closed.
+2. **The seller delivers.** Job input `Agent402 demo: delivered`. The run is accepted only when `bond_v2_result` came back `verified` with the on-chain output hash and the upper-cased work, and the buyer finishes net −2.5 USDC with the deal account closed.
+
+Balances are read from the fork at the end and compared with those deltas. `wallet_status` must show the same buyer USDC and `confirmAboveUsd` 3 before either scene starts. `--gated` (or `npm run demo:gated`) restores the older per-phase tool list.
 
 Nothing here is a mainnet mode. The example refuses an RPC or an allowed domain that is not `127.0.0.1`, `localhost`, or `::1`. It does not read the throwaway key file. That file stays the temp path printed by `demo.ts --serve` and is deleted when `--serve` stops.
 
@@ -63,8 +65,10 @@ Three terminals, from the repository root unless noted.
 3. In `examples/langchain-bond-agent`:
 
 ```sh
-npm start -- /tmp/bond-v2-demo-XXXX/mcp-config.json
+npm run demo -- /tmp/bond-v2-demo-XXXX/mcp-config.json
 ```
+
+`npm start` is the same free-choice run. `npm run demo:gated -- <mcp-config.json>` is the per-phase list.
 
 The path is the one terminal 2 printed. The command, args, and env from that file are passed through. The only env change is `X402_BOND_CONFIRM_ABOVE_USD=3`, and only after the RPC and the allowed domain are both loopback. That is the demo README's local-fork setting for an MCP client that cannot show an elicitation form. The other printed env values are kept.
 
@@ -77,11 +81,12 @@ npm test
 npm run typecheck
 ```
 
-`npm test` checks loopback rejection, USDC parsing, the MCP config loader, and both scenes against an in-memory fork. The in-memory run also covers a model that calls the wrong tool, a `confirmation_required` open (nothing is signed and the clock is not moved), a result that is not `verified` (accept is not called), a deal account left open, a failed clock move, and a tool argument whose URL is not the seller.
+`npm test` checks loopback rejection, USDC parsing, the MCP config loader, the gated scenes, and the free-choice loop. The free-choice mock calls `bond_v2_settle` before any deal and a quote against another host, then recovers: the early settle is sent and the foreign URL is not. It also accepts only after a verified result on the delivery scene. The gated checks still cover `confirmation_required`, a result that is not `verified`, a deal left open, and a failed clock move.
 
 ## Files
 
-- `src/scene.ts` — LangGraph (`begin` → `model` → `tools`, and `clock` for the no-delivery wait).
+- `src/free.ts` — default LangGraph. All five tools on every step, URL guard, clock move only after a real settle refusal.
+- `src/scene.ts` — optional `--gated` graph, one expected tool per phase.
 - `src/model.ts` — OpenAI-compatible tool calling via `@langchain/openai`.
 - `src/mcp-client.ts` — stdio client for the printed pay-mcp server.
 - `src/mcp-config.ts` — reads the demo's JSON and refuses a non-local RPC.
@@ -100,6 +105,6 @@ Pinned in `package.json`:
 - `tsx` 4.23.15
 - `typescript` 5.9.3
 
-The run pasted in the pull request used Node.js v22.23.5, Surfpool 1.9.0, and llama.cpp b13077 serving Qwen2.5-3B-Instruct Q4_K_M as `qwen2.5-3b-instruct` at `http://127.0.0.1:8080/v1` (`OPENAI_BASE_URL`, `OPENAI_API_KEY=local`, `BOND_AGENT_MODEL=qwen2.5-3b-instruct`). pay-mcp and `bond-v2-demo` were this repository at `8cbd9ae`. Any other tool-calling model that speaks the OpenAI chat API can be selected with `BOND_AGENT_MODEL`.
+The free-choice runs pasted on the pull request used Node.js v22.23.5, Surfpool 1.9.0, and llama.cpp b13077 serving Qwen2.5-7B-Instruct Q4_K_M as `qwen2.5-7b-instruct` at `http://127.0.0.1:8080/v1` (`OPENAI_BASE_URL`, `OPENAI_API_KEY=local`, `BOND_AGENT_MODEL=qwen2.5-7b-instruct`). pay-mcp and `bond-v2-demo` were this repository at `8cbd9ae`. `BOND_AGENT_MODEL` selects another tool-calling model.
 
 Internal review only, not independently audited. Apache-2.0.

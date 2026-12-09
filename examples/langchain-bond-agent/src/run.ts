@@ -8,6 +8,7 @@ import { connectPayMcp } from "./mcp-client.js";
 import { openAiCompatibleModel } from "./model.js";
 import { formatMicro, parseUsdcMicro } from "./money.js";
 import { readUsdcMicro, waitDealClosed } from "./rpc.js";
+import { runFreeScene } from "./free.js";
 import { runScene } from "./scene.js";
 import type { SceneName } from "./buyer-tools.js";
 
@@ -35,14 +36,16 @@ function loadDotEnv(): void {
 }
 
 function usage(): void {
-  console.error("Usage: npm start -- <mcp-config.json>");
-  console.error("   or: BOND_MCP_CONFIG=<mcp-config.json> npm start");
+  console.error("Usage: npm run demo -- <mcp-config.json>");
+  console.error("   or: BOND_MCP_CONFIG=<mcp-config.json> npm run demo");
   console.error("Env: OPENAI_API_KEY (required), BOND_AGENT_MODEL, OPENAI_BASE_URL for a local server.");
+  console.error("The default offers all five bond_v2 tools and lets the model choose. --gated restores the per-phase tool list.");
 }
 
 async function main(): Promise<void> {
   loadDotEnv();
-  const configPath = process.argv[2] || process.env.BOND_MCP_CONFIG;
+  const gated = process.argv.includes("--gated") || process.env.BOND_AGENT_GATED === "1";
+  const configPath = process.argv.slice(2).find((arg) => !arg.startsWith("--")) || process.env.BOND_MCP_CONFIG;
   if (!configPath) {
     usage();
     process.exitCode = 2;
@@ -70,6 +73,7 @@ async function main(): Promise<void> {
   console.log(`model ${model.id}`);
   console.log(`seller ${launch.sellerUrl}`);
   console.log(`rpc ${launch.rpcUrl}`);
+  console.log(gated ? "mode: gated (one expected tool per phase)" : "mode: free (all five bond_v2 tools, the model chooses)");
   console.log("buyer key: temp file printed by demo.ts --serve (not copied)");
 
   const mcp = await connectPayMcp(launch);
@@ -93,17 +97,19 @@ async function main(): Promise<void> {
     const scenes: SceneName[] = ["no-deliver", "delivered"];
     for (const scene of scenes) {
       console.log(`\n== ${scene}`);
-      await runScene({
+      const ports = {
         scene,
         sellerUrl: launch.sellerUrl,
         buyerOwner: buyer,
         model,
-        callTool: (name, args) => mcp.call(name, args),
-        readMicro: (owner) => readUsdcMicro(launch.rpcUrl, owner),
-        dealClosed: (deal) => waitDealClosed(launch.rpcUrl, deal),
-        advance: (deal) => advanceFork(launch.sellerUrl, deal),
-        onLine: (line) => console.log(line),
-      });
+        callTool: (name: string, args: Record<string, unknown>) => mcp.call(name, args),
+        readMicro: (owner: string) => readUsdcMicro(launch.rpcUrl, owner),
+        dealClosed: (deal: string) => waitDealClosed(launch.rpcUrl, deal),
+        advance: (deal: string) => advanceFork(launch.sellerUrl, deal),
+        onLine: (line: string) => console.log(line),
+      };
+      if (gated) await runScene(ports);
+      else await runFreeScene(ports);
     }
     console.log("\nboth scenes passed");
   } finally {

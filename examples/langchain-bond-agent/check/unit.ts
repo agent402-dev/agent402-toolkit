@@ -3,7 +3,7 @@ import { advanceFork } from "../src/fork.js";
 import { isLoopbackUrl } from "../src/loopback.js";
 import { loadPayMcp } from "../src/mcp-config.js";
 import { expectDelta, formatMicro, formatSigned, parseUsdcMicro } from "../src/money.js";
-import { assertAddress, rejectCall } from "../src/buyer-tools.js";
+import { assertAddress, rejectCall, sameSellerUrl, urlGuard } from "../src/buyer-tools.js";
 
 const SELLER = "9CZtaY6vaZW5qd8EEzJPcsQTGgP7b4yLDRwdRgWMntsu";
 const DEAL = "8ovA98XzvJEhdcR1vqde81Y4zFSJXoYQGUFJt92ZfnWQ";
@@ -83,4 +83,11 @@ export async function runUnit(): Promise<void> {
   }, { sellerUrl: "http://127.0.0.1:8791", deal: DEAL, input: "no-deliver" }), null);
 
   await assert.rejects(() => advanceFork("https://example.com", DEAL), /not the local fork/);
+
+  assert.equal(sameSellerUrl("http://127.0.0.1:8791", "http://127.0.0.1:8791"), true);
+  assert.equal(sameSellerUrl("http://127.0.0.1:8791", "http://127.0.0.1:8791/"), true);
+  assert.equal(sameSellerUrl("http://127.0.0.1:8791", "https://seller.example"), false);
+  assert.equal(urlGuard("http://127.0.0.1:8791", { deal: DEAL }), null);
+  assert.equal(urlGuard("http://127.0.0.1:8791", { url: "http://127.0.0.1:8791" }), null);
+  assert.match(urlGuard("http://127.0.0.1:8791", { url: "https://seller.example" }) ?? "", /not sent/);
 }

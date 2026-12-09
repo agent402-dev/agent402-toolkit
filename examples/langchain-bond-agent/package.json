@@ -8,6 +8,8 @@
     "node": ">=20"
   },
   "scripts": {
+    "demo": "tsx src/run.ts",
+    "demo:gated": "tsx src/run.ts --gated",
     "start": "tsx src/run.ts",
     "test": "tsx check/run.ts",
     "typecheck": "tsc --noEmit"
