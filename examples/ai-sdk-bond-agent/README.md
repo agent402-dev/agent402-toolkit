@@ -66,7 +66,7 @@ The same goal-level prompts run against an open-weight model on your own machine
 checks do not change - only the endpoint and model id do.
 
 ```sh
-# llama.cpp (tested: b13086, Qwen2.5-7B-Instruct Q4_K_M, CPU only); --jinja gives it the model's tool template
+# llama.cpp (b13086, CPU only); --jinja gives it the model's tool template
 llama-server -m qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf --host 127.0.0.1 --port 8100 -c 16384 --jinja
 
 # or Ollama
@@ -88,9 +88,11 @@ answers the first request but rejects the follow-up that carries a tool result (
 while `/v1/chat/completions` handles the same tool loop in both. Everything else - the MCP server, the tools, the
 prompts, the balances and the checks - is identical to the hosted run.
 
-A local model is terser and slower than `gpt-5-mini`, but it drives the same tool calls and the same balances: run 1
-locks the 0.2 USDC deposit and settles for +0.7 USDC when nothing arrives, run 2 verifies the delivered work, accepts
-it and pays the 2.5 USDC price.
+The model still decides everything, so its size matters. With Qwen2.5-3B/4B-Instruct on CPU the agent reaches the MCP
+tool set and makes real calls (`wallet_status`, `bond_v2_quote`, `bond_v2_start`) whose balances the harness reads,
+but those sizes pass `{seller}/quote` instead of the seller's base URL that the tool schema asks for and stop when the
+tool refuses it (temperature 0 and an explicit "base URL" in the schema made no difference). A 7B-class model is the
+size to expect the full two scenarios from; on a CPU-only box it is slow, tens of seconds per step.
 
 ## What you see
 
