@@ -1,6 +1,6 @@
 # Pydantic AI buyer on the Bond v2 local fork
 
-A Pydantic AI agent buys two uppercase echo jobs from the demo seller. For each job it sees the original five MCP tool schemas together and chooses the next tool and its arguments. The harness reads the buyer's USDC from Surfpool, advances the clock after opening the missing-delivery job, and independently checks the balance changes and closure of both deal accounts.
+A Pydantic AI agent buys two uppercase echo jobs from the demo seller. For each job it sees all five MCP tools together and chooses the next tool and its arguments. The harness reads the buyer's USDC from Surfpool, advances the clock after opening the missing-delivery job, and independently checks the balance changes and closure of both deal accounts.
 
 ## Set up from a fresh clone
 
@@ -49,6 +49,8 @@ The model is Qwen3-4B-Instruct-2507, Q4_K_M, SHA-256 `3605803b982cb64aead44f6c1b
    If your environment prohibits the Unix sockets used by the tsx CLI, start the same seller with `node --import tsx packages/pay-mcp/examples/bond-v2-demo/demo.ts --serve` and add `--node-loader` to the agent invocation. This launches the same printed MCP server entry point via Node's tsx loader.
 
 5. Stop the seller with Ctrl+C after the second run so it removes its temporary buyer key. Stop Surfpool and llama-server with Ctrl+C. Start a fresh seller session before repeating the example to reset the throwaway balances and daily spend history.
+
+llama.cpp b7406 cannot compile the 16,384-character maximum in the job input schema. The model sees a 64-character maximum for these two short echo jobs. The MCP server validates its original schema.
 
 ## Reading the output
 

@@ -5,7 +5,8 @@ import asyncio
 import json
 import re
 import tempfile
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
@@ -83,14 +84,20 @@ class Scene:
         async with self.lock:
             print(f"model -> {name} {json.dumps(args)}")
             if "url" in args and args["url"] != self.seller:
-                raise ModelRetry(f"Use the exact demo seller URL {self.seller}.")
+                raise ModelRetry(f'The MCP server appends the path. Pass just {{"url": "{self.seller}"}} as the URL field.')
             if name == "bond_v2_start" and (self.deal or args.get("input") != self.job):
                 raise ModelRetry("Only one deal for the exact assigned input is allowed.")
             if "deal" in args and (not self.deal or args["deal"] != self.deal):
-                raise ModelRetry("Use the deal address returned by the successful start.")
+                raise ModelRetry(f"Use the address returned by the successful start: {self.deal or 'no open deal'}.")
             if name == "bond_v2_accept" and not self.verified:
                 raise ModelRetry("Only accept the verified uppercase result for this job.")
-            result = await call(name, args)
+            try:
+                result = await call(name, args)
+            except ModelRetry as exc:
+                print(f"MCP error <- {exc}")
+                if name in {"bond_v2_start", "bond_v2_accept", "bond_v2_settle"}:
+                    raise RuntimeError(f"{name} did not confirm success; inspect the demo before retrying") from exc
+                raise
             print(f"MCP <- {json.dumps(result)}")
             self.calls.append(name)
             evidence = {}
@@ -134,6 +141,19 @@ class Scene:
         print(f"verified: open {opened-before:+f}, settle vs open {final-opened:+f}, net {final-before:+f} USDC; deal closed")
 
 
+async def local_model_tools(ctx, definitions):
+    # llama.cpp b7406 cannot compile the upstream 16,384-character repetition.
+    # Limit the model-side grammar for these short echo jobs. MCP validates its original schema.
+    result = []
+    for tool in definitions:
+        if tool.name == "bond_v2_start":
+            schema = deepcopy(tool.parameters_json_schema)
+            schema["properties"]["input"]["maxLength"] = 64
+            tool = replace(tool, parameters_json_schema=schema)
+        result.append(tool)
+    return result
+
+
 async def run(config_path, buyer, node_loader):
     config, seller = load_demo(config_path)
     env = {**config["env"], "X402_BOND_CONFIRM_ABOVE_USD": "3"}
@@ -149,15 +169,29 @@ async def run(config_path, buyer, node_loader):
             scene = Scene(job, buyer, seller, env["X402_RPC_URL"], http)
             before = await scene.balance("before")
             server = MCPServerStdio(command, args, env=env, cwd=ROOT,
-                                    process_tool_call=scene.observe, timeout=45)
+                                    process_tool_call=scene.observe, timeout=45, max_retries=3)
             agent = Agent(model, toolsets=[server.filtered(lambda ctx, tool: tool.name in TOOLS)],
+                          prepare_tools=local_model_tools,
                           model_settings={"temperature": 0, "parallel_tool_calls": False})
+            @agent.output_validator
+            def require_settlement(report: str) -> str:
+                if "after settle" not in scene.balances:
+                    raise ModelRetry("The deal is still unfinished. Close it with the tools and report the measured balances.")
+                return report
+
+            goal = (
+                "The seller will never deliver this job. After opening, the harness advances the clock past "
+                "deliver_by + grace. Settle the expired deal to claim the deposit and seller bond."
+                if job == "no-deliver" else
+                "The seller delivers this job. Verify the uppercase result against its on-chain hash, "
+                "accept the verified work and settle to close the deal."
+            )
             prompt = (
                 f"You are the buyer. Buy exactly one uppercase echo job from {seller} with exact input "
                 f"{json.dumps(job)}. Your starting balance is {before} USDC. Inspect the quote before opening. "
+                f'In every tool call use the bare base URL "{seller}" exactly. The MCP server appends /quote, /open or /deliver itself. '
                 "Use the actual tools one at a time and copy the returned deal address exactly. "
-                "For no-deliver the harness advances the fork clock after open. Collect the default payout. "
-                "For delivery, verify the uppercase work, accept it and close the deal. "
+                f"{goal} "
                 "Report the observed buyer balances before, after opening and after settlement, and the net change."
             )
             print("prompt:", prompt)
