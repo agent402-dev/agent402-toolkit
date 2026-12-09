@@ -161,6 +161,19 @@ function usdcBalance(record: ToolRecord): bigint | null {
 
 const balanceSequence = () => toolRecords.map(usdcBalance).filter((b): b is bigint => b !== null);
 const lastBalance = (): bigint | null => balanceSequence().at(-1) ?? null;
+// The agent may read the wallet more than once around a step, so each check is anchored on the step's own place in
+// the tool records: the last wallet_status before that tool call, and the first one after it.
+const firstIndex = (toolName: string, want?: (json: Record<string, unknown> | null) => boolean): number =>
+  toolRecords.findIndex((r) => r.toolName === toolName && (!want || want(jsonOf(r.output))));
+const doneSettleCount = () =>
+  toolRecords.filter((r) => r.toolName === 'bond_v2_settle' && jsonOf(r.output)?.result === 'done').length;
+const balanceAround = (index: number): { before: bigint | null; after: bigint | null } => {
+  let before: bigint | null = null;
+  let after: bigint | null = null;
+  for (let k = index - 1; k >= 0 && before === null; k--) before = usdcBalance(toolRecords[k]);
+  for (let k = index + 1; k < toolRecords.length && after === null; k++) after = usdcBalance(toolRecords[k]);
+  return { before, after };
+};
 const dealFromStart = (): string | null => {
   for (const r of [...toolRecords].reverse()) {
     if (r.toolName !== 'bond_v2_start') continue;
@@ -245,8 +258,12 @@ const openBefore = await turn(
 check(openBefore.length > 0, 'the agent opened a no-deliver deal through bond_v2_start');
 const deal1 = dealFromStart();
 check(deal1 !== null, `deal address came from the agent's bond_v2_start result (${deal1 ?? 'missing'})`);
-const afterOpen = balanceSequence();
-check(afterOpen.length >= 2 && afterOpen[0] - afterOpen[1] === USDC / 5n, `buyer deposit locked at open: ${afterOpen.length >= 2 ? `${usd(afterOpen[0])} -> ${usd(afterOpen[1])} USDC (-0.2)` : 'no two wallet_status readings'}`);
+const openIndex = firstIndex('bond_v2_start');
+const openBalances = openIndex >= 0 ? balanceAround(openIndex) : { before: null, after: null };
+check(
+  openBalances.before !== null && openBalances.after !== null && openBalances.before - openBalances.after === USDC / 5n,
+  `buyer deposit locked at open: ${openBalances.before !== null && openBalances.after !== null ? `${usd(openBalances.before)} -> ${usd(openBalances.after)} USDC (-0.2)` : 'no wallet_status readings around bond_v2_start'}`,
+);
 
 if (deal1) {
   await advanceForkClock(deal1);
@@ -254,11 +271,17 @@ if (deal1) {
     `The delivery deadline and its grace period have passed and the seller never delivered. Deal ${deal1}. ` +
       'Settle it now with bond_v2_settle so I get my deposit and the seller\'s bond back, and report the USDC balance you saw before and after.',
   );
-  const settled = balanceSequence();
-  check(settled.length >= 2 && settled.at(-1)! - settled.at(-2)! === (USDC * 7n) / 10n, `settle returned deposit + seller bond: ${settled.length >= 2 ? `${usd(settled.at(-2)!)} -> ${usd(settled.at(-1)!)} USDC (+0.7)` : 'no two wallet_status readings'}`);
-  check(settled.length >= 3 && settled.at(-1)! - settled[0] === USDC / 2n, `net for the buyer after run 1: ${settled.length >= 3 ? `${usd(settled[0])} -> ${usd(settled.at(-1)!)} USDC (+0.5)` : 'missing readings'}`);
-  const closed = toolRecords.some((r) => r.toolName === 'bond_v2_settle' && jsonOf(r.output)?.result === 'done');
-  check(closed, 'the agent closed the deal itself, no human step after the purchase');
+  const settleIndex = firstIndex('bond_v2_settle', (j) => j?.result === 'done');
+  const settleBalances = settleIndex >= 0 ? balanceAround(settleIndex) : { before: null, after: null };
+  check(
+    settleBalances.before !== null && settleBalances.after !== null && settleBalances.after - settleBalances.before === (USDC * 7n) / 10n,
+    `settle returned deposit + seller bond: ${settleBalances.before !== null && settleBalances.after !== null ? `${usd(settleBalances.before)} -> ${usd(settleBalances.after)} USDC (+0.7)` : 'no wallet_status readings around bond_v2_settle'}`,
+  );
+  check(
+    openBalances.before !== null && settleBalances.after !== null && settleBalances.after - openBalances.before === USDC / 2n,
+    `net for the buyer after run 1: ${openBalances.before !== null && settleBalances.after !== null ? `${usd(openBalances.before)} -> ${usd(settleBalances.after)} USDC (+0.5)` : 'missing readings'}`,
+  );
+  check(settleIndex >= 0, 'the agent closed the deal itself, no human step after the purchase');
 }
 
 console.log('\n== run 2: the seller delivers, the agent verifies and pays');
@@ -272,8 +295,7 @@ const verified = toolRecords.some((r) => r.toolName === 'bond_v2_result' && json
 check(verified, 'bond_v2_result verified the delivered work against the on-chain output hash');
 const accepted = toolRecords.some((r) => r.toolName === 'bond_v2_accept' && jsonOf(r.output)?.result === 'accepted');
 check(accepted, 'bond_v2_accept paid the balance to the seller');
-const closed2 = toolRecords.filter((r) => r.toolName === 'bond_v2_settle' && jsonOf(r.output)?.result === 'done').length;
-check(closed2 >= 2, 'the agent settled and closed the delivered deal too');
+check(doneSettleCount() >= 2, 'the agent settled and closed the delivered deal too');
 const after2 = lastBalance();
 check(before2 !== null && after2 !== null && before2 - after2 === (USDC * 5n) / 2n, `buyer paid the price: ${before2 !== null && after2 !== null ? `${usd(before2)} -> ${usd(after2)} USDC (-2.5)` : 'missing readings'}`);
 
