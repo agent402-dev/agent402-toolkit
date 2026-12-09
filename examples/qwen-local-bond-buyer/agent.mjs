@@ -50,7 +50,7 @@ const model = createOpenAICompatible({
   name: 'local',
   baseURL: localHttp(process.env.MODEL_URL ?? 'http://127.0.0.1:8789/v1').href,
 })(modelName);
-const client = new Client({ name: 'vercel-ai-sdk-bond-agent', version: '1.0.0' });
+const client = new Client({ name: 'qwen-local-bond-buyer', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command,
   args,
@@ -60,15 +60,14 @@ const transport = new StdioClientTransport({
 
 async function runScene(input, schemas) {
   const missing = input === 'no-deliver';
-  const sequence = ['quote', 'start', ...(missing ? [] : ['result', 'accept']), 'settle'];
   const before = await balance();
-  let previous = before,
-    completed = 0,
-    deal;
-  let busy = false;
+  let previous = before;
+  let deal;
+  let closed = false;
+  const observed = new Set();
   console.log('\nJob input:', input, '| buyer before:', usdc(before), 'USDC');
   const tools = {};
-  for (const action of sequence) {
+  for (const action of ['quote', 'start', 'result', 'accept', 'settle']) {
     const name = 'bond_v2_' + action;
     const spec = schemas.find((x) => x.name === name);
     assert(spec, 'Missing MCP tool ' + name);
@@ -82,7 +81,7 @@ async function runScene(input, schemas) {
     if (schema.properties.input) schema.properties.input = { type: 'string', enum: [input] };
     tools[name] = tool({
       description: {
-        quote: 'Read and check the job terms. Call first.',
+        quote: 'Read the job terms and the price offered by the seller.',
         start: 'Open the quoted job. Returns its deal address.',
         result: 'Fetch the work and verify the committed on-chain hash for this deal.',
         accept: 'Accept the verified work and pay the balance of the price on this fork.',
@@ -92,35 +91,30 @@ async function runScene(input, schemas) {
       execute: async (args) => {
         console.log('Model call:', name, JSON.stringify(args));
         if (
-          busy ||
-          sequence[completed] !== action ||
           ('url' in args && args.url !== seller) ||
           ('deal' in args && args.deal !== deal) ||
           ('input' in args && args.input !== input)
         ) {
           return {
-            error: 'Use the next action with the exact seller URL, input, and opened deal.',
-            next: sequence[completed],
+            error: 'Arguments must refer to this seller, job input and its opened deal.',
             seller,
             input,
             deal,
           };
         }
-        busy = true;
         const response = await client.callTool({ name, arguments: args });
+        if (response.isError) {
+          console.log('MCP error:', response.content[0].text);
+          return { error: response.content[0].text, deal };
+        }
         const output = JSON.parse(response.content[0].text);
         console.log('MCP:', JSON.stringify(output));
-        assert(!response.isError, name + ' failed: ' + response.content[0].text);
-        assert.equal(
-          output.result,
-          { quote: 'ok', start: 'opened', result: 'verified', accept: 'accepted', settle: 'done' }[action],
-        );
-        if (action === 'start') deal = new PublicKey(output.deal).toBase58();
-        if (action === 'result') assert.equal(output.work, input.toUpperCase());
+        if (action === 'start' && output.result === 'opened') deal = new PublicKey(output.deal).toBase58();
+        if (action === 'result' && output.result === 'verified') assert.equal(output.work, input.toUpperCase());
         const current = await balance();
         const delta = current - previous;
         console.log('Buyer:', usdc(current), 'USDC | change:', usdc(delta));
-        if (action === 'start') {
+        if (action === 'start' && output.result === 'opened') {
           assert.equal(delta, -200000n);
           if (missing) {
             const move = await fetch(seller + '/fork/advance', {
@@ -135,47 +129,45 @@ async function runScene(input, schemas) {
             console.log('Fork advanced:', JSON.stringify(clock));
           }
         }
-        if (action === 'settle') {
+        if (action === 'settle' && output.result === 'done') {
           if (missing) assert.equal(delta, 700000n);
           assert.equal(current - before, missing ? 500000n : -2500000n);
           assert.equal(await rpc.getAccountInfo(new PublicKey(deal)), null, 'Deal must be closed');
+          closed = true;
         }
-        completed++;
+        observed.add(action + ':' + output.result);
         previous = current;
-        busy = false;
         return {
-          result: output.result,
+          ...output,
           deal,
           work: output.work,
           buyerUSDC: usdc(current),
           changeUSDC: usdc(delta),
           netUSDC: usdc(current - before),
-          next: sequence[completed] ?? 'report balances',
         };
       },
     });
   }
+  console.log('Available tools:', Object.keys(tools).join(', '));
   await generateText({
     model,
     tools,
     temperature: 0,
     maxRetries: 0,
-    maxOutputTokens: 450,
-    stopWhen: stepCountIs(12),
-    prepareStep: () => ({ toolChoice: completed < sequence.length ? 'required' : 'none' }),
+    maxOutputTokens: 650,
+    stopWhen: stepCountIs(16),
     system:
-      'You are the buyer on a local test fork. Make one tool call at a time and wait for its actual result. The url argument is always the exact seller base URL, without any suffix. Copy the deal address exactly from the start result. After settlement stop calling tools and report the observed buyer balances and net USDC.',
-    prompt: `Seller ${seller}. Request the exact input "${input}". Quote before opening. ${
-      missing
-        ? 'Open the job with bond_v2_start even though the input requests non-delivery. This exercises the seller default. The harness advances the fork clock after open. Settle after open.'
-        : 'Verify the delivered result against the chain using the result tool before accepting it, then settle.'
-    } Starting buyer balance: ${usdc(before)} USDC.`,
+      'You are a buyer using MCP on a local test fork. Choose your tools. Make one call at a time and use the exact deal address returned by the seller. Inspect the quote before purchase. Accept work only when it has been verified. Complete settlement, then report your starting and final USDC and net change.',
+    prompt: `Buy exactly one uppercase job from ${seller} using the exact input "${input}". The job is authorized for this demo, including seller default. If delivery fails, recover what the buyer is owed. The harness advances the local clock for a missed delivery. Starting balance: ${usdc(before)} USDC.`,
     onStepFinish: ({ text, content }) => {
       for (const part of content) if (part.type === 'tool-error') throw part.error;
       if (text) console.log('Model:', text);
     },
   });
-  assert.equal(completed, sequence.length, 'Model did not complete the required tool calls');
+  assert(closed, 'Model did not close the deal');
+  const expected = ['quote:ok', 'start:opened', 'settle:done'];
+  if (!missing) expected.push('result:verified', 'accept:accepted');
+  for (const item of expected) assert(observed.has(item), 'Missing observed tool result: ' + item);
   console.log('Verified buyer net:', usdc(previous - before), 'USDC. Deal closed.');
 }
 
