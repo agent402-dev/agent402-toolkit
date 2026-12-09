@@ -89,7 +89,7 @@ while `/v1/chat/completions` handles the same tool loop in both. Everything else
 prompts, the balances and the checks - is identical to the hosted run.
 
 The model still decides everything, so its size matters. With Qwen2.5-3B/4B-Instruct on CPU the agent reaches the MCP
-tool set and makes real calls (`wallet_status`, `bond_v2_quote`, `bond_v2_start`) whose balances the harness reads,
+tool set and makes real calls (`wallet_status`, `bond_v2_quote`, and once `bond_v2_start`, which opened a deal) whose balances the harness reads,
 but those sizes pass `{seller}/quote` instead of the seller's base URL that the tool schema asks for and stop when the
 tool refuses it (temperature 0 and an explicit "base URL" in the schema made no difference). A 7B-class model is the
 size to expect the full two scenarios from; on a CPU-only box it is slow, tens of seconds per step.
