@@ -251,14 +251,14 @@ async function advanceForkClock(deal: string) {
 
 console.log(`model ${modelId} | seller ${SELLER} | MCP server "${serverName}" from ${configPath}`);
 console.log('\n== run 1: the seller does not deliver');
-const openBefore = await turn(
+await turn(
   `The seller ${SELLER} offers a job. Read its quote and open it for me with the job input "Agent402 demo: not delivered". ` +
     'Start by reading my wallet status, then quote and open the deal.',
 );
-check(openBefore.length > 0, 'the agent opened a no-deliver deal through bond_v2_start');
 const deal1 = dealFromStart();
 check(deal1 !== null, `deal address came from the agent's bond_v2_start result (${deal1 ?? 'missing'})`);
 const openIndex = firstIndex('bond_v2_start');
+check(openIndex >= 0, 'the agent opened the deal itself with bond_v2_start');
 const openBalances = openIndex >= 0 ? balanceAround(openIndex) : { before: null, after: null };
 check(
   openBalances.before !== null && openBalances.after !== null && openBalances.before - openBalances.after === USDC / 5n,
