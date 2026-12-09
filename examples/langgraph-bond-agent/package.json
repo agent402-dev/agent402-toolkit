@@ -1,0 +1,17 @@
+{
+  "name": "langgraph-bond-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node agent.mjs"
+  },
+  "dependencies": {
+    "@langchain/core": "1.5.3",
+    "@langchain/langgraph": "1.7.7",
+    "@langchain/mcp-adapters": "2.0.3",
+    "@langchain/openai": "1.8.7",
+    "@solana/spl-token": "0.4.15",
+    "@solana/web3.js": "1.99.0"
+  }
+}
