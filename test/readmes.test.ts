@@ -11,6 +11,7 @@ const files = {
   'pay-server': '../packages/pay-server/README.md',
   'pay-mcp': '../packages/pay-mcp/README.md',
   'bond-seller-mcp': '../packages/bond-seller-mcp/README.md',
+  check402: '../packages/check402/README.md',
 };
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 

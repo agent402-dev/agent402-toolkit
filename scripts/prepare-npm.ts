@@ -1,12 +1,13 @@
 // Build the npm packages into out/npm/<package> with tsc (pay-mcp is then bundled with esbuild — bundlePayMcp below). Does not publish (the release workflow or a human does).
 // Usage: npx tsx scripts/prepare-npm.ts   then, in each folder: npm pack --dry-run
-// Nine packages (pay-mcp-evm is the Base add-on, built by makeEvmAddon; ai-sdk-tools and langchain-tools are the framework tools): @agent402-dev/check-engine, check-mcp (depends on the engine), pay-server, pay-mcp, bond-client, bond-seller-mcp (depends on pay-server). Each README is packages/<p>/README.md as is (same file on GitHub and npm).
+// Ten packages (pay-mcp-evm is the Base add-on, built by makeEvmAddon; ai-sdk-tools and langchain-tools are the framework tools; check402 is pay-server's `check` as one file, built by buildCheck402): @agent402-dev/check-engine, check-mcp (depends on the engine), pay-server, pay-mcp, bond-client, bond-seller-mcp (depends on pay-server). Each README is packages/<p>/README.md as is (same file on GitHub and npm).
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { packageRootsFromInputs, readBundledPackage, renderNotices } from './lib/third-party-notices.js';
+import { buildCheck402 } from './lib/check402-bundle.js';
 
 const root = resolve('out/npm');
 // Each package's version comes from packages/<dir>/package.json
@@ -266,3 +267,10 @@ make('bond-seller-mcp', {
     '@agent402-dev/pay-server': `^${versionOf('pay-server')}`,
   }),
 }, ['bond-client', 'pay-server']);
+
+// @agent402-dev/check402 (approval 248): pay-server's `check` command bundled into one file with no runtime dependencies
+// (npx installs 1 package in seconds instead of pay-server's 128). Same check402.ts code; nothing signs or pays.
+{
+  const r = await buildCheck402(join(root, 'check402'));
+  console.log(`built: ${r.out} (dist/cli.js ${Math.round(r.bytes / 1024)} KB, ${r.thirdParty} third-party packages in THIRD_PARTY_NOTICES, 0 runtime dependencies)`);
+}
