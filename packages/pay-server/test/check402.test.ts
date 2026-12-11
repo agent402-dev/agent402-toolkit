@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { encodePaymentRequiredHeader } from '@x402/core/http';
-import { bazaarInputRequest, check402Url, check402UrlWithPrices, CHECK_HELP, checkDiscoveryUrl, errorJson, findingsJson, formatFindings, inspect402, inspectDiscovery, openapiMatchPath, paidUsdc402, parseCheckArgs, requestFailedMessage, wantsCheckHelp, type Answer } from '@agent402-dev/pay-server/check402';
+import { bazaarInputRequest, missingRequiredInput, check402Url, check402UrlWithPrices, CHECK_HELP, checkDiscoveryUrl, errorJson, findingsJson, formatFindings, inspect402, inspectDiscovery, openapiMatchPath, paidUsdc402, parseCheckArgs, requestFailedMessage, wantsCheckHelp, type Answer } from '@agent402-dev/pay-server/check402';
 
 const SOL = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -502,5 +502,26 @@ describe('check: request failure cause (queue 492)', () => {
     await new Promise<void>((r) => srv.close(() => r()));
     const e = await fetch(`http://127.0.0.1:${port}/paid`).then(() => null, (x: unknown) => x);
     expect(requestFailedMessage(e)).toBe('Request failed: ECONNREFUSED (the server refused the connection)');
+  });
+});
+
+describe('272: required input missing but 402 anyway', () => {
+  const schemaHdr = (required: unknown) => encodePaymentRequiredHeader(pr({ extensions: { bazaar: { info: { input: { type: 'http', method: 'GET', queryParams: { email: 'jane@acme.com' } } }, schema: { properties: { input: { properties: { queryParams: { type: 'object', required } } } } } } } }) as never);
+  it('lists required query inputs the URL lacks; nothing when present, absent or malformed', () => {
+    expect(missingRequiredInput(URL0, schemaHdr(['email']))).toEqual(['email']);
+    expect(missingRequiredInput(`${URL0}?email=a%40b.c`, schemaHdr(['email']))).toEqual([]);
+    expect(missingRequiredInput(URL0, schemaHdr('email'))).toEqual([]);
+    expect(missingRequiredInput(URL0, encodePaymentRequiredHeader(pr() as never))).toEqual([]);
+    expect(missingRequiredInput(URL0, null)).toEqual([]);
+    expect(missingRequiredInput(URL0, 'not base64 json')).toEqual([]);
+  });
+  it('the default check adds a note (never a fix) with no extra request', async () => {
+    const urls: string[] = [];
+    const fake = (async (u: string | URL) => { urls.push(String(u)); return new Response('{}', { status: 402, headers: { 'payment-required': schemaHdr(['email']) } }); }) as unknown as typeof fetch;
+    const list = (await check402Url(URL0, {}, fake)).map((x) => `${x.level}:${x.code}`);
+    expect(urls).toEqual([URL0]);
+    expect(list).toContain('note:input_required_missing');
+    const withInput = (await check402Url(`${URL0}?email=a%40b.c`, {}, fake)).map((x) => x.code);
+    expect(withInput).not.toContain('input_required_missing');
   });
 });

@@ -267,6 +267,22 @@ export function bazaarInputRequest(url: string, header: string | null): { method
   return u.href === before ? null : { method: 'GET', url: u.href };
 }
 
+/** Required query inputs the 402's own extensions.bazaar schema declares (schema.properties.input.properties.queryParams.required)
+ *  that the checked URL does not carry. Real buyer runs (12-11) found sellers that answer 402 to such a request, take a signed payment,
+ *  then reject the paid retry with 400 — the 402 alone does not tell the buyer the input is missing. Pure, no request */
+export function missingRequiredInput(url: string, header: string | null): string[] {
+  if (!header) return [];
+  let pr: Record<string, unknown>;
+  try { pr = decodePaymentRequiredHeader(header) as unknown as Record<string, unknown>; } catch { return []; }
+  const bz = isObj(pr.extensions) && isObj(pr.extensions.bazaar) ? pr.extensions.bazaar : null;
+  const sch = bz && isObj(bz.schema) && isObj(bz.schema.properties) && isObj(bz.schema.properties.input) && isObj(bz.schema.properties.input.properties)
+    && isObj(bz.schema.properties.input.properties.queryParams) ? bz.schema.properties.input.properties.queryParams : null;
+  const required = sch && Array.isArray(sch.required) ? sch.required.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 64) : [];
+  let u: URL;
+  try { u = new URL(url); } catch { return []; }
+  return [...new Set(required)].filter((k) => !u.searchParams.has(k)).slice(0, 10);
+}
+
 /** With --discovery: send the GET in extensions.bazaar info.input once (no payment header, redirects not followed) and say whether it reaches the 402 */
 export async function bazaarInputCheck(url: string, header: string | null, timeoutMs: number, fetchImpl: typeof fetch = fetch): Promise<Finding[]> {
   const r = bazaarInputRequest(url, header);
@@ -316,6 +332,10 @@ export async function check402UrlWithPrices(url: string, o: CheckOptions = {}, f
   const list = inspect402(a, url);
   // A zero price on a request with no input is often a price that depends on the input: say how to look again
   if (method === 'GET' && list.some((x) => x.code === 'amount_zero')) list.push(f('note', 'amount_zero_no_input', 'This request sent no input. If the price depends on the input, run the check again with --post \'<example input>\' (or query parameters) to see the price buyers will get.'));
+  if (method === 'GET' && res.status === 402) {
+    const missing = missingRequiredInput(url, res.headers.get('payment-required'));
+    if (missing.length) list.push(f('note', 'input_required_missing', `This request has no ${missing.map((k) => q(k)).join(', ')}, which the 402's own input schema marks as required, yet it answered 402. A buyer paying this exact request may sign a payment and get an error for the missing input instead of the data (careful sellers refuse it without settling). Buyers: add the input before paying. Sellers: a bare 402 for directories is fine; make sure a paid request without the input is refused before it settles.`));
+  }
   if (o.bazaarInput && method === 'GET' && res.status === 402) list.push(...(await bazaarInputCheck(url, res.headers.get('payment-required'), o.timeoutMs ?? 15_000, fetchImpl)));
   return { findings: list, usdcAmounts: paidUsdc402(a) };
 }

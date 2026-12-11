@@ -28,13 +28,15 @@ Not related to `agent402.tools`, `@agents402` or other similarly named sites, ac
 Findings come in three levels: **fix** (a buyer's agent will likely fail to pay or will pay the wrong thing), **note** (works, but worth knowing), **ok**.
 Exit code 0 = nothing to fix, 1 = something to fix or the request failed, 2 = usage error.
 
+Since 0.1.1 a note `input_required_missing` appears when the request lacks a query input that the 402's own input schema marks as required, yet the seller still answered 402. In our own paid test calls, sellers that did this took a signed payment and then rejected the call for the missing input (none settled it), so add the input before paying.
+
 ## What it does not do
 - It **does not judge, score or rate** sellers or tokens. It reports what the 402 answer contains.
 - It **does not operate a facilitator.**
 - It **does not hold funds** and **does not exchange** currencies.
 - It **does not accept or send payments on anyone's behalf.** It never sends a payment header.
 
-Internal review only, not independently audited.
+Nothing is signed or paid. It checks the 402 answer only; it does not vouch for the seller or the delivery.
 
 ## License
 Apache-2.0. The bundled file includes `@x402/core` (Apache-2.0) and `zod` (MIT); their licence texts are in `THIRD_PARTY_NOTICES`.

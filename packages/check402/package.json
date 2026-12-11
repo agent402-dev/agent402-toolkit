@@ -1,6 +1,6 @@
 {
   "name": "@agent402-dev/check402",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Read a URL's x402 402 Payment Required answer the way a buyer's agent does: one request, no payment header, nothing signed or paid. Single file, no dependencies (the check from @agent402-dev/pay-server).",
   "author": "Agent402",
