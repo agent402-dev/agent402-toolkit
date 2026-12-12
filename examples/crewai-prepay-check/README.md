@@ -29,6 +29,37 @@ Only https URLs are checked. Plain http is accepted on loopback
 the same carve-out the CLI itself makes. Any other http URL is refused
 by the tool before the CLI is even started.
 
+## Hardening (issue #24)
+
+This example now includes the hardening requested in issue #24:
+
+- **Strict HTTPS validation** — the URL is parsed and origin-checked
+  before `npx` is started. Non-https, non-loopback URLs are refused.
+- **Local cache** — read-only check responses are cached to
+  `~/.agent402/prepay-cache.json` keyed by URL with a 5-minute TTL.
+  Repeated checks of the same endpoint return the cached report without
+  launching `npx` again.
+- **Fail closed** — if the CLI produces no JSON, malformed JSON, or a
+  report missing required fields (`fixes`, `findings`, `signedOrPaid`),
+  the tool returns `verdict: "refused"` with `exitHint: 2`. The agent
+  must not pay on any error.
+- **Deterministic verdict** — the tool's output includes a top-level
+  `verdict` field (`payable` / `will-not-pay` / `refused`) and an
+  `exitHint` code (0 = payable, 1 = will not pay, 2 = error/refused)
+  that callers can map to a process exit code.
+- **Check-only mode** — set `check_only=True` in the tool input to get
+  just the machine-readable verdict JSON without involving the CrewAI
+  agent. Used for regression testing and CI.
+
+## Regression tests
+
+`test_tool.py` covers all hardening points above using mocked
+`subprocess.run` (no network, Node, or npx required):
+
+```sh
+python test_tool.py -v
+```
+
 ## Install
 
 Needs Python 3.10+ and Node 18+ (for `npx`).
@@ -55,11 +86,12 @@ python main.py https://agent402-tx-receipts.agent402-ebc.workers.dev/x402/receip
 
 The agent's answer reports the price and `fixes: 0`.
 
-Against a local server that answers a broken 402:
+Against a local server that answers a broken 402 over HTTPS:
 
 ```sh
-python local_broken402.py          # serves http://127.0.0.1:8402/paid
-python main.py http://127.0.0.1:8402/paid
+python local_broken402.py          # serves https://127.0.0.1:8443/paid
+export NODE_EXTRA_CA_CERTS=/tmp/agent402-localhost.pem
+python main.py https://127.0.0.1:8443/paid
 ```
 
 The check reports `fixes: 1` (the `PAYMENT-REQUIRED` header cannot be
@@ -67,11 +99,12 @@ decoded) and the agent says it will not pay.
 
 ## Files
 
-- `tool.py` — the CrewAI custom tool (the check itself).
+- `tool.py` — the CrewAI custom tool (the check itself, with hardening).
 - `main.py` — one agent, one task: check a URL from the command line
   and report price, fixes and verdict.
-- `local_broken402.py` — a ~20-line server answering a broken 402, for
-  the will-not-pay case.
+- `local_broken402.py` — a local HTTPS server answering a broken 402,
+  for the will-not-pay case. Generates a self-signed cert on first run.
+- `test_tool.py` — regression tests for all hardening points.
 - `requirements.txt` — pinned versions.
 
 ## Versions used to run this example
@@ -80,5 +113,4 @@ decoded) and the agent says it will not pay.
 - Node v24.22.1, `@agent402-dev/pay-server` 0.15.6 (exact version in `tool.py`, fetched by `npx`; the CLI gets only the environment npx needs)
 - The tool checks only the origin given on the command line (scheme, host and port)
 - On Windows run it under WSL: the tool starts `npx` without a shell, and Windows only has `npx.cmd`
-- Model: see the pull request description for the model the runs were
-  made with.
+- Model: see the pull request description for the model the runs were made with.
