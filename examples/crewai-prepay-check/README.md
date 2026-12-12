@@ -29,6 +29,35 @@ Only https URLs are checked. Plain http is accepted on loopback
 the same carve-out the CLI itself makes. Any other http URL is refused
 by the tool before the CLI is even started.
 
+## Hardening (issue #24)
+
+The tool now includes:
+
+1. **Strict origin gating** — only the approved origin (scheme, host,
+   port) is checked; any other origin is refused before `npx` starts.
+2. **In-memory response caching** — the read-only CLI response is cached
+   by URL for `CHECK_CACHE_TTL_SECONDS` (default 300s). A stale or
+   malformed cached report causes a deterministic refusal.
+3. **Deterministic verdict** — `_verdict(report)` returns `"payable"`
+   when `fixes == 0` and no error/refusal is present, otherwise
+   `"will-not-pay"` with reasons. Fail-closed: a report without an
+   integer `fixes` field is refused rather than guessed.
+4. **`check_only` mode** — set `tool.check_only = True` to skip the
+   CrewAI wrapper and get the raw CLI report plus the deterministic
+   verdict directly, for scripted use.
+
+## Regression tests
+
+`test_tool.py` contains 23 tests covering origin gating, URL
+checkability, deterministic verdicts, caching, check_only mode,
+fail-closed on malformed reports, and subprocess errors. Run with:
+
+```sh
+python test_tool.py
+```
+
+No network, Node, or npx is required (subprocess is mocked).
+
 ## Install
 
 Needs Python 3.10+ and Node 18+ (for `npx`).
