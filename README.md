@@ -35,6 +35,7 @@ For a job that takes minutes to hours, [Agent402 Bond v2](#agent402-bond-v2-sola
 
 - Start: [Seller guide](docs/getting-started.md#seller-get-paid-by-ai-agents) · [one paid route](packages/pay-server/README.md#one-paid-route-with-input-checks-optional) · [accept USDC on Base](packages/pay-server/README.md#accept-usdc-on-base-optional)
 - Check your own 402 the way a buyer's agent reads it (no wallet, nothing paid): `npx -y @agent402-dev/pay-server check https://your-endpoint.example.com/paid`
+- Check before you deploy, on your Index host page (with a recheck button), and on every deploy in CI: [three ways to check your x402 endpoint](docs/guides/check-your-x402-endpoint.md)
 
 **New here?** [Try it in one minute](docs/getting-started.md#try-it-in-one-minute-no-wallet-nothing-paid) with no wallet (live sellers and prices, nothing paid), then [Getting started](docs/getting-started.md): let your AI agent pay for an API, or get paid by AI agents, in a few minutes.
 
