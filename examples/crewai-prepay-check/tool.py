@@ -6,10 +6,14 @@ returns the CLI's JSON report to the agent: how many things need fixing
 option) and `signedOrPaid` (always false — the check sends one request
 without a payment header; nothing is signed or paid, and no key is read).
 
-Only https URLs are checked. Plain http is accepted on loopback hosts
-(localhost, 127.0.0.1, ::1) so a local test server can be checked, the
-same carve-out the CLI itself makes; any other http URL is refused
-before the CLI is even started.
+Hardening (issue #25):
+  * strict https validation before the CLI is launched (http only on loopback)
+  * in-process cache (5 minute TTL, never shared between processes)
+  * fail closed: malformed or incomplete CLI output -> verdict "refused"
+  * deterministic verdict (`payable` / `will-not-pay` / `refused`) plus an
+    `exitHint` (0/1/2) that maps directly to a process exit code
+  * `check_only(url)` returns the same JSON without any CrewAI agent
+  * `local_broken402.py` serves a self-signed broken 402 for the will-not-pay case
 
 The tool is bound to the origin (scheme, host and port) the operator
 approved: text from a seller's 402 answer cannot make the agent check a
@@ -21,6 +25,8 @@ import json
 import os
 import subprocess
 import tempfile
+import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 from crewai.tools import BaseTool
@@ -36,6 +42,13 @@ CHILD_ENV_KEYS = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYS
 CHILD_ENV_PREFIXES = ("npm_config_", "NPM_CONFIG_")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 CHECK_TIMEOUT_SECONDS = 120
+
+# Verdict -> process exit code. 0 only when the endpoint is safe to pay.
+EXIT_HINTS = {"payable": 0, "will-not-pay": 1, "refused": 2}
+# In-process cache only: a file under the home directory could be written by
+# any local process and would make an endpoint look payable without a new check.
+CACHE_TTL_SECONDS = 300
+_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 class PrepayCheckInput(BaseModel):
@@ -58,79 +71,106 @@ def _checkable(url: str) -> bool:
     return parsed.scheme == "http" and (parsed.hostname or "") in LOOPBACK_HOSTS
 
 
+def _cache_get(url: str):
+    """Return a cached report for url while it is younger than the TTL."""
+    entry = _CACHE.get(url)
+    if not entry:
+        return None
+    at, report = entry
+    if time.time() - at > CACHE_TTL_SECONDS:
+        _CACHE.pop(url, None)
+        return None
+    return dict(report)
+
+
+def _cache_put(url: str, report: dict) -> None:
+    _CACHE[url] = (time.time(), dict(report))
+
+
+def _refused(url: str, reason: str) -> dict:
+    return {"url": url, "refused": True, "verdict": "refused", "exitHint": EXIT_HINTS["refused"], "reason": reason}
+
+
+def _finalize(url: str, report) -> dict:
+    """Map a CLI report to a deterministic verdict; anything odd fails closed."""
+    if not isinstance(report, dict):
+        return _refused(url, "The check produced no JSON object; refusing to pay.")
+    fixes = report.get("fixes")
+    if not isinstance(fixes, int) or isinstance(fixes, bool) or fixes < 0:
+        return _refused(url, "The check report has no usable `fixes` count; refusing to pay.")
+    verdict = "payable" if fixes == 0 else "will-not-pay"
+    out = dict(report)
+    out["url"] = url
+    out["verdict"] = verdict
+    out["exitHint"] = EXIT_HINTS[verdict]
+    out["refused"] = False
+    return out
+
+
+def run_check(url: str, allowed_url: str = "", use_cache: bool = True) -> dict:
+    """Check one URL and return the verdict dict. Never raises for network/CLI problems."""
+    if not allowed_url or _origin(url) is None or _origin(url) != _origin(allowed_url):
+        return _refused(url, "This tool only checks the endpoint the operator gave "
+                             "(same scheme, host and port). The check was not started.")
+    if not _checkable(url):
+        return _refused(url, "Only https URLs are checked (http is allowed on loopback "
+                             "for local testing). The check was not started.")
+
+    if use_cache:
+        cached = _cache_get(url)
+        if cached is not None:
+            out = dict(cached)
+            out["cached"] = True
+            return out
+
+    try:
+        proc = subprocess.run(
+            ["npx", "-y", PAY_SERVER_PACKAGE, "check", url, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=CHECK_TIMEOUT_SECONDS,
+            cwd=tempfile.gettempdir(),
+            env={k: v for k, v in os.environ.items() if k in CHILD_ENV_KEYS or k.startswith(CHILD_ENV_PREFIXES)},
+        )
+    except FileNotFoundError:
+        return _refused(url, "npx not found: Node 18+ is required to run the check.")
+    except subprocess.TimeoutExpired:
+        return _refused(url, f"Check timed out after {CHECK_TIMEOUT_SECONDS}s; refusing to pay.")
+
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, TypeError):
+        tail = (proc.stderr or "")[-500:]
+        reason = "The check produced no JSON report; refusing to pay."
+        if tail:
+            reason = f"{reason} Last stderr output: {tail!r}"
+        return _refused(url, reason)
+
+    out = _finalize(url, report)
+    if out.get("verdict") == "payable" or out.get("verdict") == "will-not-pay":
+        _cache_put(url, out)
+    return out
+
+
+def check_only(url: str, allowed_url: str = "") -> str:
+    """Machine-readable check with no CrewAI agent involved."""
+    return json.dumps(run_check(url, allowed_url=allowed_url or url))
+
+
 class PrepayCheckTool(BaseTool):
     name: str = "x402 pre-pay check"
     description: str = (
         "Check an x402 paid endpoint BEFORE paying it. Runs the agent402 "
         "pay-server check and returns its JSON report: `fixes` (how many "
         "things are broken), `findings` (one entry per check, including "
-        "the price of each payment option) and `signedOrPaid` (always "
-        "false). The check sends one request without a payment header: "
-        "nothing is signed or paid and no key is read. If `fixes` is "
-        "greater than 0 the endpoint must not be paid."
+        "the price of each payment option), `signedOrPaid` (always "
+        "false), plus a deterministic `verdict` (payable / will-not-pay / "
+        "refused) and `exitHint` (0/1/2). Pay only when verdict is payable."
     )
     args_schema: type[BaseModel] = PrepayCheckInput
     # The URL the operator approved; checks of any other origin are refused
     allowed_url: str = ""
 
     def _run(self, url: str) -> str:
-        if not self.allowed_url or _origin(url) is None or _origin(url) != _origin(self.allowed_url):
-            return json.dumps(
-                {
-                    "url": url,
-                    "refused": True,
-                    "reason": (
-                        "This tool only checks the endpoint the operator gave "
-                        "(same scheme, host and port). The check was not "
-                        "started; nothing was requested, signed or paid."
-                    ),
-                }
-            )
-        if not _checkable(url):
-            return json.dumps(
-                {
-                    "url": url,
-                    "refused": True,
-                    "reason": (
-                        "Only https URLs are checked (http is allowed on "
-                        "loopback for local testing). The check was not "
-                        "started; nothing was requested, signed or paid."
-                    ),
-                }
-            )
-        try:
-            proc = subprocess.run(
-                ["npx", "-y", PAY_SERVER_PACKAGE, "check", url, "--json"],
-                capture_output=True,
-                text=True,
-                timeout=CHECK_TIMEOUT_SECONDS,
-                # Run npx from a neutral directory: inside an npm
-                # workspaces repo, npx would resolve the package to the
-                # local workspace instead of the published one.
-                cwd=tempfile.gettempdir(),
-                env={k: v for k, v in os.environ.items() if k in CHILD_ENV_KEYS or k.startswith(CHILD_ENV_PREFIXES)},
-            )
-        except FileNotFoundError:
-            return json.dumps(
-                {
-                    "url": url,
-                    "error": "npx not found: Node 18+ is required to run the check.",
-                }
-            )
-        except subprocess.TimeoutExpired:
-            return json.dumps(
-                {"url": url, "error": f"Check timed out after {CHECK_TIMEOUT_SECONDS}s."}
-            )
-        # Exit code 1 from the CLI means "fixes found"; the JSON report is
-        # still on stdout and is the result the agent needs.
-        try:
-            report = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            return json.dumps(
-                {
-                    "url": url,
-                    "error": "The check produced no JSON report.",
-                    "stderr": proc.stderr.strip()[-500:],
-                }
-            )
-        return json.dumps(report)
+        return json.dumps(run_check(url, allowed_url=self.allowed_url))
+
