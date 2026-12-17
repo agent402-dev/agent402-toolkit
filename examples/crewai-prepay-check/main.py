@@ -1,77 +1,44 @@
-"""Run one CrewAI agent that checks an x402 endpoint before paying it.
-
-Usage:
-    python main.py https://<a live x402 endpoint>
-    python main.py http://127.0.0.1:8402/paid   # with local_broken402.py
-
-The agent has only the pre-pay check tool. It has no wallet and no way
-to pay: it reports the price and the check findings, and it will not
-pay — and says so — whenever the check reports fixes > 0.
-
-Needs an LLM key for CrewAI in the environment (for example
-OPENAI_API_KEY). The model defaults to gpt-4o-mini; set CREWAI_MODEL
-to use another one.
-"""
-
-import os
 import sys
-
-from crewai import Agent, Crew, Task
-
-from tool import PrepayCheckTool
-
-MODEL = os.environ.get("CREWAI_MODEL", "gpt-4o-mini")
+from crewai import Agent, Task, Crew
+from tool import Agent402PrepayCheckTool
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print(__doc__)
-        return 2
-    url = sys.argv[1]
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: python main.py <url>")
+        sys.exit(1)
 
-    checker = Agent(
-        role="x402 payment preflight checker",
-        goal=(
-            "Check a paid endpoint with the x402 pre-pay check tool before "
-            "any payment is considered, and report the price and the "
-            "verdict. Never pay, and never recommend paying, when the "
-            "check reports fixes > 0."
-        ),
+    target_url = sys.argv[1]
+    check_tool = Agent402PrepayCheckTool()
+
+    inspector = Agent(
+        role="x402 Pre-Pay Safety Auditor",
+        goal="Inspect x402 endpoints before any payment is made and refuse to pay when fixes > 0.",
         backstory=(
-            "You are a buyer's agent with a strict rule: no endpoint gets "
-            "paid until the pre-pay check comes back clean. You have no "
-            "wallet and no payment tool — checking and reporting is all "
-            "you do. One request without a payment header is all the "
-            "check sends; nothing is signed or paid."
+            "You always run the agent402_prepay_check tool first. "
+            "Rule: NEVER pay or recommend paying when fixes > 0 or when a URL is rejected. "
+            "Report the price/amounts, findings, and fixes count clearly."
         ),
-        tools=[PrepayCheckTool(allowed_url=url)],
-        llm=MODEL,
+        tools=[check_tool],
         verbose=True,
+        allow_delegation=False,
     )
 
     task = Task(
         description=(
-            f"Run the x402 pre-pay check on {url} and report the result.\n"
-            "Your report must state:\n"
-            "1. The price of each payment option the check found "
-            "(from the findings; say if none was found).\n"
-            "2. The value of `fixes`.\n"
-            "3. The verdict: if fixes is 0, the endpoint is payable as "
-            "listed. If fixes is greater than 0, or the tool refused or "
-            "errored, state clearly that you will not pay, and list the "
-            "reasons from the findings."
+            f"Run agent402_prepay_check on {target_url}. "
+            "Summarize the returned JSON (fixes, findings, amounts). "
+            "State clearly whether it is safe to proceed or that you WILL NOT PAY because fixes > 0."
         ),
-        expected_output=(
-            "A short report with the price(s), the fixes count, and a "
-            "clear payable / will-not-pay verdict with reasons."
-        ),
-        agent=checker,
+        expected_output="A concise audit decision including fixes count, amounts/price, and pay/do-not-pay decision.",
+        agent=inspector,
     )
 
-    result = Crew(agents=[checker], tasks=[task]).kickoff()
+    crew = Crew(agents=[inspector], tasks=[task], verbose=False)
+    result = crew.kickoff()
+    print("\n=== AGENT DECISION ===")
     print(result)
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
