@@ -9,3 +9,6 @@ target/
 .surfpool/
 .bond-local/
 .a402-export
+
+# local virtualenvs (examples)
+.venv/

@@ -23,6 +23,10 @@ and returns the CLI's JSON report to the agent:
   including the price of each payment option (for example
   "Solana mainnet, 0.05 USDC").
 - `signedOrPaid` — always `false` for a check.
+- `verdict` — a deterministic pay / do-not-pay gate: `ok` (clean check),
+  `fixes` (the endpoint must not be paid), or `unknown` (refused, error,
+  or no parseable report). The verdict is fail-closed: anything that is
+  not a clean report is `unknown`, never `ok`.
 
 Only https URLs are checked. Plain http is accepted on loopback
 (localhost, 127.0.0.1, ::1) so the local test server below can be used —
@@ -65,6 +69,47 @@ python main.py http://127.0.0.1:8402/paid
 The check reports `fixes: 1` (the `PAYMENT-REQUIRED` header cannot be
 decoded) and the agent says it will not pay.
 
+## Standalone check (`--check-only`)
+
+The same check can run without CrewAI and without an LLM — useful for
+scripts, CI, and a quick manual look:
+
+```sh
+python main.py --check-only https://agent402-tx-receipts.agent402-ebc.workers.dev/x402/receipts
+python main.py --check-only http://127.0.0.1:8402/paid   # with local_broken402.py
+```
+
+It prints the full JSON result and exits with the verdict:
+
+| exit code | verdict | meaning |
+|---|---|---|
+| 0 | `ok` | the endpoint is payable as listed |
+| 3 | `fixes` | the endpoint must not be paid |
+| 1 | `unknown` | refused, errored, or no parseable report |
+
+`--check-only` needs a bare Python 3.10+ interpreter; `crewai` is not
+imported for this path.
+
+## Caching
+
+Check results are cached **in memory for the life of the process**
+(default TTL 5 minutes, `CACHE_TTL_SECONDS` in `tool.py`). Nothing is
+written to disk: a pay / do-not-pay decision must not depend on a file
+any local process could edit. Refused and unknown results are never
+cached, so a transient CLI error does not stick around for a TTL.
+Cached entries are marked `"cached": true` in the result.
+
+## Tests
+
+Regression tests for the verdict, the refusals, the cache and the
+exit codes. They mock the `npx` subprocess, so they need no network,
+no Node, and no third-party packages — they run on a bare
+`python -m unittest` from a clean checkout:
+
+```sh
+python -m unittest test_tool -v
+```
+
 ## Files
 
 - `tool.py` — the CrewAI custom tool (the check itself).
@@ -72,6 +117,7 @@ decoded) and the agent says it will not pay.
   and report price, fixes and verdict.
 - `local_broken402.py` — a ~20-line server answering a broken 402, for
   the will-not-pay case.
+- `test_tool.py` — regression tests (stdlib only, mocked subprocess).
 - `requirements.txt` — pinned versions.
 
 ## Versions used to run this example
