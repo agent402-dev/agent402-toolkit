@@ -1,0 +1,27 @@
+{
+  "name": "langgraph-bond-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx index.ts",
+    "typecheck": "tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --types node index.ts agent.ts"
+  },
+  "pnpm": {
+    "allowBuilds": ["bigint-buffer", "bufferutil", "esbuild", "utf-8-validate"]
+  },
+  "dependencies": {
+    "@langchain/core": "0.3.42",
+    "@langchain/langgraph": "0.2.54",
+    "@langchain/openai": "0.4.4",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@solana/spl-token": "0.4.15",
+    "@solana/web3.js": "1.99.0",
+    "zod": "3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.13.10",
+    "tsx": "4.19.3",
+    "typescript": "5.8.2"
+  }
+}
