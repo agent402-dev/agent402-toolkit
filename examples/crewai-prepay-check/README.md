@@ -52,6 +52,24 @@ export GOOGLE_API_KEY="your-google-ai-studio-key"
 python main.py http://127.0.0.1:8402/paid
 ```
 
+## Running inside Firejail
+
+Create and use the virtual environment inside the Firejail shell; this
+keeps Python dependencies out of the system installation:
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+The Firejail profile must allow `npx` to reach the npm registry and the
+selected endpoint over HTTPS. For the local test, the server and agent
+must share a network namespace that allows loopback traffic to
+`127.0.0.1:8402`. If the profile blocks either requirement, use an
+approved profile that permits them; do not disable Firejail. This
+example does not change Firejail settings.
+
 ## Run
 
 Against a live x402 endpoint (one of the toolkit developer's services,
