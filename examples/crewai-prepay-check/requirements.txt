@@ -1,2 +1,5 @@
-crewai==1.15.50
+crewai[google-genai]==1.15.50
+google-genai==1.65.0
 pydantic==2.12.5
+openai==2.30.0
+setuptools==80.9.0
