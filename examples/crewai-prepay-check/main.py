@@ -6,7 +6,11 @@ from crewai import Agent, Crew, Task
 from tool import PrepayCheckTool
 
 
-MODEL = os.environ.get("CREWAI_MODEL", "gpt-4o-mini")
+MODEL = os.environ.get("CREWAI_MODEL") or (
+    "gemini/gemini-2.5-flash"
+    if os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    else "gpt-4o-mini"
+)
 
 
 def main() -> int:
