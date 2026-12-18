@@ -42,7 +42,7 @@ pip install -r requirements.txt
 CrewAI needs an LLM API key in the environment. With an OpenAI key,
 the model defaults to `gpt-4o-mini`. With a Google AI Studio key, set
 `GOOGLE_API_KEY`; the example then defaults to
-`gemini/gemini-2.5-flash`. You can override the model with
+`gemini/gemini-3.5-flash-lite`. You can override the model with
 `CREWAI_MODEL`. Do not put an API key in the source code.
 
 For example, to use Google Gemini:
@@ -91,5 +91,5 @@ decoded) and the agent says it will not pay.
 - `@agent402-dev/pay-server` 0.15.6 (exact version in `tool.py`; fetched by `npx`)
 - The tool checks only the origin given on the command line (scheme, host and port)
 - On Windows run it under WSL: the tool starts `npx` without a shell, and Windows only has `npx.cmd`
-- Model: `gpt-4o-mini` by default, or Gemini when `GOOGLE_API_KEY` is
+- Model: `gpt-4o-mini` by default, or Gemini 3.5 Flash-Lite when `GOOGLE_API_KEY` is
   set; configurable with `CREWAI_MODEL`.
