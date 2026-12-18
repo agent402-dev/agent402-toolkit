@@ -1,34 +1,40 @@
+import os
 import sys
-from crewai import Agent, Task, Crew
-from tool import Agent402PrepayCheckTool
+
+from crewai import Agent, Crew, Task
+
+from tool import PrepayCheckTool
 
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: python main.py <url>")
-        sys.exit(1)
+MODEL = os.environ.get("CREWAI_MODEL", "gpt-4o-mini")
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: python main.py <https://endpoint or http://127.0.0.1:8402/paid>")
+        return 2
 
     target_url = sys.argv[1]
-    check_tool = Agent402PrepayCheckTool()
+    check_tool = PrepayCheckTool(allowed_url=target_url)
 
     inspector = Agent(
-        role="x402 Pre-Pay Safety Auditor",
-        goal="Inspect x402 endpoints before any payment is made and refuse to pay when fixes > 0.",
+        role="x402 payment preflight checker",
+        goal="Check the endpoint before any payment is considered and report a payable or will-not-pay verdict.",
         backstory=(
-            "You always run the agent402_prepay_check tool first. "
-            "Rule: NEVER pay or recommend paying when fixes > 0 or when a URL is rejected. "
-            "Report the price/amounts, findings, and fixes count clearly."
+            "You have no wallet and no payment tool. Never recommend paying "
+            "when fixes > 0 or when the pre-pay check refuses or errors."
         ),
         tools=[check_tool],
+        llm=MODEL,
         verbose=True,
         allow_delegation=False,
     )
 
     task = Task(
         description=(
-            f"Run agent402_prepay_check on {target_url}. "
+            f"Run the x402 pre-pay check on {target_url}. "
             "Summarize the returned JSON (fixes, findings, amounts). "
-            "State clearly whether it is safe to proceed or that you WILL NOT PAY because fixes > 0."
+            "Report the price, fixes count, and clear payable/will-not-pay verdict."
         ),
         expected_output="A concise audit decision including fixes count, amounts/price, and pay/do-not-pay decision.",
         agent=inspector,
@@ -38,7 +44,8 @@ def main():
     result = crew.kickoff()
     print("\n=== AGENT DECISION ===")
     print(result)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

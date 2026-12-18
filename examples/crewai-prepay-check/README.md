@@ -13,7 +13,7 @@ payment header, signs nothing, and reads no key.
 `tool.py` defines `PrepayCheckTool`, a CrewAI custom tool that runs
 
 ```sh
-npx -y @agent402-dev/pay-server check <url> --json
+npx -y @agent402-dev/pay-server@0.15.6 check <url> --json
 ```
 
 and returns the CLI's JSON report to the agent:
@@ -76,9 +76,10 @@ decoded) and the agent says it will not pay.
 
 ## Versions used to run this example
 
-- Python 3.12.3, crewai 1.15.50 (see `requirements.txt`)
-- Node v24.22.1, `@agent402-dev/pay-server` 0.15.6 (exact version in `tool.py`, fetched by `npx`; the CLI gets only the environment npx needs)
+- Python 3.12.3
+- crewai 1.15.50, pydantic 2.12.5, openai 2.30.0, setuptools 80.9.0
+- Node v24.22.1
+- `@agent402-dev/pay-server` 0.15.6 (exact version in `tool.py`; fetched by `npx`)
 - The tool checks only the origin given on the command line (scheme, host and port)
 - On Windows run it under WSL: the tool starts `npx` without a shell, and Windows only has `npx.cmd`
-- Model: see the pull request description for the model the runs were
-  made with.
+- Model: `gpt-4o-mini` by default, configurable with `CREWAI_MODEL`.
