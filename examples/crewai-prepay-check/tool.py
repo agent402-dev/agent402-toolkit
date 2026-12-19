@@ -5,37 +5,43 @@ returns the CLI's JSON report to the agent: how many things need fixing
 (`fixes`), the per-item `findings` (including the price of each payment
 option) and `signedOrPaid` (always false — the check sends one request
 without a payment header; nothing is signed or paid, and no key is read).
-
-Only https URLs are checked. Plain http is accepted on loopback hosts
-(localhost, 127.0.0.1, ::1) so a local test server can be checked, the
-same carve-out the CLI itself makes; any other http URL is refused
-before the CLI is even started.
-
-The tool is bound to the origin (scheme, host and port) the operator
-approved: text from a seller's 402 answer cannot make the agent check a
-different host or port. The CLI runs at an exact version and gets only
-the environment npx needs, not the LLM keys of this process.
 """
 
 import json
 import os
 import subprocess
 import tempfile
+from typing import Any
 from urllib.parse import urlparse
 
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 
-# Exact version: a later release is not run until this line is changed on purpose
 PAY_SERVER_PACKAGE = "@agent402-dev/pay-server@0.15.6"
-# Only what npx needs to run; LLM provider keys and other secrets stay out of the child process
-CHILD_ENV_KEYS = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR",
-                  # proxies, private registries and private CAs keep working
-                  "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
-                  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+CHILD_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+)
 CHILD_ENV_PREFIXES = ("npm_config_", "NPM_CONFIG_")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 CHECK_TIMEOUT_SECONDS = 120
+
+_REPORT_CACHE: dict[tuple[str, str, bool], str] = {}
 
 
 class PrepayCheckInput(BaseModel):
@@ -46,16 +52,37 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
     try:
         parsed = urlparse(url)
         port = parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
-    except ValueError:  # bad port such as :99999 or :abc
+    except ValueError:
         return None
-    return (parsed.scheme, (parsed.hostname or "").lower(), port)
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    return (parsed.scheme.lower(), parsed.hostname.lower(), port)
 
 
-def _checkable(url: str) -> bool:
-    parsed = urlparse(url)
-    if parsed.scheme == "https" and parsed.hostname:
+def _checkable(url: str, *, strict_https: bool = False) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https" and bool(host):
         return True
-    return parsed.scheme == "http" and (parsed.hostname or "") in LOOPBACK_HOSTS
+    if strict_https:
+        return False
+    return scheme == "http" and host in LOOPBACK_HOSTS
+
+
+def _validate_report(payload: Any) -> tuple[bool, str]:
+    if not isinstance(payload, dict):
+        return False, "Report root must be a JSON object."
+    fixes = payload.get("fixes")
+    if isinstance(fixes, bool) or not isinstance(fixes, int) or fixes < 0:
+        return False, "Report missing valid non-negative integer `fixes`."
+    findings = payload.get("findings")
+    if not isinstance(findings, list):
+        return False, "Report missing valid `findings` list."
+    return True, ""
 
 
 class PrepayCheckTool(BaseTool):
@@ -70,12 +97,18 @@ class PrepayCheckTool(BaseTool):
         "greater than 0 the endpoint must not be paid."
     )
     args_schema: type[BaseModel] = PrepayCheckInput
-    # The URL the operator approved; checks of any other origin are refused
     allowed_url: str = ""
+    strict_https: bool = False
 
     def _run(self, url: str) -> str:
-        if not self.allowed_url or _origin(url) is None or _origin(url) != _origin(self.allowed_url):
-            return json.dumps(
+        cache_key = (url, self.allowed_url, self.strict_https)
+        if cache_key in _REPORT_CACHE:
+            return _REPORT_CACHE[cache_key]
+
+        target_origin = _origin(url)
+        approved_origin = _origin(self.allowed_url)
+        if not self.allowed_url or target_origin is None or target_origin != approved_origin:
+            result = json.dumps(
                 {
                     "url": url,
                     "refused": True,
@@ -86,29 +119,41 @@ class PrepayCheckTool(BaseTool):
                     ),
                 }
             )
-        if not _checkable(url):
-            return json.dumps(
+            _REPORT_CACHE[cache_key] = result
+            return result
+
+        if not _checkable(url, strict_https=self.strict_https):
+            reason = (
+                "Strict HTTPS mode is enabled: only https:// URLs are allowed."
+                if self.strict_https
+                else (
+                    "Only https URLs are checked (http is allowed on "
+                    "loopback for local testing). The check was not "
+                    "started; nothing was requested, signed or paid."
+                )
+            )
+            result = json.dumps(
                 {
                     "url": url,
                     "refused": True,
-                    "reason": (
-                        "Only https URLs are checked (http is allowed on "
-                        "loopback for local testing). The check was not "
-                        "started; nothing was requested, signed or paid."
-                    ),
+                    "reason": reason,
                 }
             )
+            _REPORT_CACHE[cache_key] = result
+            return result
+
         try:
             proc = subprocess.run(
                 ["npx", "-y", PAY_SERVER_PACKAGE, "check", url, "--json"],
                 capture_output=True,
                 text=True,
                 timeout=CHECK_TIMEOUT_SECONDS,
-                # Run npx from a neutral directory: inside an npm
-                # workspaces repo, npx would resolve the package to the
-                # local workspace instead of the published one.
                 cwd=tempfile.gettempdir(),
-                env={k: v for k, v in os.environ.items() if k in CHILD_ENV_KEYS or k.startswith(CHILD_ENV_PREFIXES)},
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if k in CHILD_ENV_KEYS or k.startswith(CHILD_ENV_PREFIXES)
+                },
             )
         except FileNotFoundError:
             return json.dumps(
@@ -121,16 +166,29 @@ class PrepayCheckTool(BaseTool):
             return json.dumps(
                 {"url": url, "error": f"Check timed out after {CHECK_TIMEOUT_SECONDS}s."}
             )
-        # Exit code 1 from the CLI means "fixes found"; the JSON report is
-        # still on stdout and is the result the agent needs.
+
         try:
             report = json.loads(proc.stdout)
         except json.JSONDecodeError:
             return json.dumps(
                 {
                     "url": url,
-                    "error": "The check produced no JSON report.",
+                    "refused": True,
+                    "error": "Malformed check output: JSON report could not be decoded.",
                     "stderr": proc.stderr.strip()[-500:],
                 }
             )
-        return json.dumps(report)
+
+        valid, validation_err = _validate_report(report)
+        if not valid:
+            return json.dumps(
+                {
+                    "url": url,
+                    "refused": True,
+                    "error": f"Malformed check report: {validation_err}",
+                }
+            )
+
+        serialized = json.dumps(report)
+        _REPORT_CACHE[cache_key] = serialized
+        return serialized

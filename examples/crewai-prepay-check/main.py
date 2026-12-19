@@ -1,18 +1,7 @@
-"""Run one CrewAI agent that checks an x402 endpoint before paying it.
+"""Run one CrewAI agent that checks an x402 endpoint before paying it."""
 
-Usage:
-    python main.py https://<a live x402 endpoint>
-    python main.py http://127.0.0.1:8402/paid   # with local_broken402.py
-
-The agent has only the pre-pay check tool. It has no wallet and no way
-to pay: it reports the price and the check findings, and it will not
-pay — and says so — whenever the check reports fixes > 0.
-
-Needs an LLM key for CrewAI in the environment (for example
-OPENAI_API_KEY). The model defaults to gpt-4o-mini; set CREWAI_MODEL
-to use another one.
-"""
-
+import argparse
+import json
 import os
 import sys
 
@@ -23,11 +12,37 @@ from tool import PrepayCheckTool
 MODEL = os.environ.get("CREWAI_MODEL", "gpt-4o-mini")
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print(__doc__)
-        return 2
-    url = sys.argv[1]
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Check an x402 endpoint before paying it."
+    )
+    parser.add_argument("url", help="Target x402 endpoint URL")
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Run the pre-pay check tool directly and print JSON without running the LLM agent",
+    )
+    parser.add_argument(
+        "--strict-https",
+        action="store_true",
+        help="Reject plain http URLs even on loopback hosts",
+    )
+    args = parser.parse_args(argv)
+
+    tool = PrepayCheckTool(allowed_url=args.url, strict_https=args.strict_https)
+    if args.check_only:
+        raw = tool._run(args.url)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = {"url": args.url, "refused": True, "error": "Invalid JSON output"}
+        print(json.dumps(parsed, indent=2))
+        fixes = parsed.get("fixes")
+        if parsed.get("refused") or parsed.get("error"):
+            return 1
+        if isinstance(fixes, int) and fixes > 0:
+            return 1
+        return 0
 
     checker = Agent(
         role="x402 payment preflight checker",
@@ -44,14 +59,14 @@ def main() -> int:
             "you do. One request without a payment header is all the "
             "check sends; nothing is signed or paid."
         ),
-        tools=[PrepayCheckTool(allowed_url=url)],
+        tools=[tool],
         llm=MODEL,
         verbose=True,
     )
 
     task = Task(
         description=(
-            f"Run the x402 pre-pay check on {url} and report the result.\n"
+            f"Run the x402 pre-pay check on {args.url} and report the result.\n"
             "Your report must state:\n"
             "1. The price of each payment option the check found "
             "(from the findings; say if none was found).\n"
@@ -74,4 +89,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
